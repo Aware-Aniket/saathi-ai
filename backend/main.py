@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from backend.agents.orchestrator import run_chat
 from backend.guardrails.approval_queue import ApprovalQueue
+from backend.guardrails.hitl_executor import approve_and_execute_action, reject_action
 from backend.memory import (
     MemoryStore,
     list_skills,
@@ -106,6 +107,26 @@ def get_action_log(status: str | None = None, limit: int = 50) -> dict[str, Any]
     return {"items": items}
 
 
+@app.post("/api/actions/{action_id}/approve")
+def approve_action_endpoint(action_id: int, session_id: str = "default") -> dict[str, Any]:
+    try:
+        return approve_and_execute_action(memory_store, action_id, session_id=session_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/actions/{action_id}/reject")
+def reject_action_endpoint(action_id: int) -> dict[str, Any]:
+    try:
+        return reject_action(memory_store, action_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @app.get("/api/skills")
 def get_skills() -> dict[str, Any]:
     return {"skills": list_skills()}
@@ -130,5 +151,5 @@ def get_workspace_overview() -> dict[str, Any]:
         "inbox": list_inbox_messages(),
         "calendar": list_calendar_events(),
         "bills": list_upcoming_bills(),
-        "pending_approvals": len(approval_queue.list_items(status="pending")),
+        "pending_approvals": len(memory_store.list_action_log(status="PENDING_APPROVAL")),
     }

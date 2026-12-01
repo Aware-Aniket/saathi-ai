@@ -241,6 +241,44 @@ class MemoryStore:
         result["payload"] = json.loads(result["payload_json"])
         return result
 
+    def get_action_by_id(self, action_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM action_log WHERE id = ?",
+                (action_id,),
+            ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["payload"] = json.loads(result["payload_json"])
+        return result
+
+    def update_action_by_id(
+        self,
+        action_id: int,
+        status: ActionStatus | str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Transition an action_log entry by numeric ID and optionally update payload."""
+        resolved_status = ActionStatus(status).value
+        with self._connect() as conn:
+            if payload is not None:
+                conn.execute(
+                    "UPDATE action_log SET status = ?, payload_json = ? WHERE id = ?",
+                    (resolved_status, json.dumps(payload, sort_keys=True), action_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE action_log SET status = ? WHERE id = ?",
+                    (resolved_status, action_id),
+                )
+            row = conn.execute("SELECT * FROM action_log WHERE id = ?", (action_id,)).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["payload"] = json.loads(result["payload_json"])
+        return result
+
     def get_action_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
         with self._connect() as conn:
             row = conn.execute(

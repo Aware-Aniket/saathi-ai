@@ -1,10 +1,12 @@
-"""Mock/Real Inbox tool with HITL approval for sending replies."""
+"""Mock/Real Inbox tool with HITL approval and approved local execution."""
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from backend.guardrails.approval_queue import ApprovalQueue
+from backend.guardrails.pii_masker import pii_vault
 
 _MOCK_INBOX = [
     {
@@ -33,6 +35,8 @@ _MOCK_INBOX = [
     },
 ]
 
+_SENT_EMAILS: list[dict[str, Any]] = []
+
 
 def list_inbox_messages(limit: int = 10) -> list[dict[str, Any]]:
     """Return recent inbox messages."""
@@ -47,3 +51,22 @@ def queue_email_reply(recipient: str, subject: str, body: str) -> dict[str, Any]
         title=f"Send email to {recipient}: {subject}",
         payload={"recipient": recipient, "subject": subject, "body": body},
     )
+
+
+def execute_send_email(payload: dict[str, Any], *, session_id: str = "default") -> dict[str, Any]:
+    """Approved-only local execution tool: unmasks PII tokens and sends the email."""
+    unmasked = pii_vault.unmask_local(payload, session_id=session_id, approved=True)
+    record = {
+        "status": "sent",
+        "recipient": unmasked.get("recipient", ""),
+        "subject": unmasked.get("subject", ""),
+        "body": unmasked.get("body", ""),
+        "sent_at": datetime.now(timezone.utc).isoformat(),
+    }
+    _SENT_EMAILS.append(record)
+    return record
+
+
+def list_sent_emails() -> list[dict[str, Any]]:
+    """Return emails sent via approved local execution."""
+    return list(_SENT_EMAILS)

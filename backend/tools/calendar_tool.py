@@ -1,8 +1,10 @@
-"""Mock/Real Calendar tool for viewing and scheduling events."""
+"""Mock/Real Calendar tool for viewing events, checking conflicts, and scheduling."""
 
 from __future__ import annotations
 
 from typing import Any
+
+from backend.guardrails.pii_masker import pii_vault
 
 _MOCK_EVENTS = [
     {
@@ -34,14 +36,29 @@ def list_calendar_events(limit: int = 10) -> list[dict[str, Any]]:
     return _MOCK_EVENTS[:limit]
 
 
-def schedule_calendar_event(title: str, start: str, end: str, location: str = "TBD") -> dict[str, Any]:
-    """Create a new calendar event in the mock store."""
+def check_calendar_conflicts(start: str, end: str) -> dict[str, Any]:
+    """Check whether [start, end] overlaps any existing calendar event."""
+    conflicts = [
+        evt for evt in _MOCK_EVENTS if not (end <= evt["start"] or start >= evt["end"])
+    ]
+    return {"has_conflict": len(conflicts) > 0, "conflicts": conflicts}
+
+
+def schedule_calendar_event(
+    title: str, start: str, end: str, location: str = "TBD", *, session_id: str = "default"
+) -> dict[str, Any]:
+    """Create a new calendar event in the mock store (unmasking approved payload locally)."""
+    unmasked = pii_vault.unmask_local(
+        {"title": title, "start": start, "end": end, "location": location},
+        session_id=session_id,
+        approved=True,
+    )
     event = {
         "id": f"evt-{200 + len(_MOCK_EVENTS) + 1}",
-        "title": title,
-        "start": start,
-        "end": end,
-        "location": location,
+        "title": unmasked["title"],
+        "start": unmasked["start"],
+        "end": unmasked["end"],
+        "location": unmasked["location"],
     }
     _MOCK_EVENTS.append(event)
     return event

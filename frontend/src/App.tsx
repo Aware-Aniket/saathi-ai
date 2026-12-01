@@ -19,11 +19,16 @@ interface ChatMessage {
 }
 
 interface ApprovalItem {
-  id: string
+  id: number
+  agent_name: string
   action_type: string
-  title: string
+  tier: string
   status: string
-  created_at: string
+  timestamp: string
+  payload: {
+    title?: string
+    [key: string]: unknown
+  }
 }
 
 interface WorkspaceData {
@@ -57,7 +62,7 @@ export default function App() {
       const [hRes, wRes, aRes] = await Promise.all([
         fetch('/api/health'),
         fetch('/api/workspace'),
-        fetch('/api/approvals?status=pending'),
+        fetch('/api/actions?status=PENDING_APPROVAL'),
       ])
       if (hRes.ok) setHealth(await hRes.json())
       if (wRes.ok) setWorkspace(await wRes.json())
@@ -106,12 +111,9 @@ export default function App() {
     }
   }
 
-  const handleResolve = async (id: string, approve: boolean) => {
-    await fetch(`/api/approvals/${id}/resolve`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ approve }),
-    })
+  const handleResolve = async (id: number, approve: boolean) => {
+    const endpoint = approve ? `/api/actions/${id}/approve` : `/api/actions/${id}/reject`
+    await fetch(endpoint, { method: 'POST' })
     await refreshDashboard()
   }
 
@@ -224,8 +226,12 @@ export default function App() {
                     className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-3"
                   >
                     <div>
-                      <p className="text-xs font-medium text-slate-200">{item.title}</p>
-                      <p className="text-[11px] text-slate-500">{item.action_type}</p>
+                      <p className="text-xs font-medium text-slate-200">
+                        {item.payload?.title || `${item.action_type} (#${item.id})`}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {item.tier} • {item.agent_name}
+                      </p>
                     </div>
                     <div className="flex items-center gap-1.5">
                       <button

@@ -1,87 +1,79 @@
-"""Google ADK orchestrator and ephemeral sub-agents for Saathi AI."""
+"""Main Google ADK orchestrator (`saathi_orchestrator`) with Frozen Snapshot, SKILL.md matching, and HITL."""
 
 from __future__ import annotations
 
 import os
+import re
 from typing import Any
 
-from google.adk.agents import Agent
+from google.adk.agents import Agent, Context
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
-from backend.guardrails.pii_masker import mask_pii, unmask_pii
+from backend.agents.sub_agents import DEFAULT_MODEL, build_ephemeral_subagents
+from backend.guardrails.pii_masker import pii_vault
 from backend.memory import (
     MemoryStore,
     create_or_update_skill,
     list_skills,
     load_frozen_user_snapshot,
 )
-from backend.tools.bill_tool import list_upcoming_bills, queue_bill_payment
-from backend.tools.calendar_tool import list_calendar_events, schedule_calendar_event
-from backend.tools.inbox_tool import list_inbox_messages, queue_email_reply
-from backend.tools.olostep_tool import scrape_url, web_answer
 
 APP_NAME = "saathi_ai"
-DEFAULT_MODEL = "gemini-2.5-flash"
-
 _session_service = InMemorySessionService()
 
 
-def build_ephemeral_subagents() -> list[Agent]:
-    """Create specialized ephemeral sub-agents delegated by the orchestrator."""
-    research_agent = Agent(
-        name="research_subagent",
-        model=DEFAULT_MODEL,
-        description="Researches web pages and live information using Olostep.",
-        instruction=(
-            "You are an ephemeral web research assistant. Use `web_answer` or `scrape_url` "
-            "to gather concise, factual answers and return them to the orchestrator."
-        ),
-        tools=[web_answer, scrape_url],
-    )
+def select_matching_skills(query: str, max_skills: int = 3) -> list[dict[str, str]]:
+    """Match SKILL.md files whose name or trigger_pattern overlaps with the user query."""
+    skills = list_skills()
+    if not query.strip():
+        return skills[:max_skills]
 
-    comms_agent = Agent(
-        name="comms_subagent",
-        model=DEFAULT_MODEL,
-        description="Handles inbox triage, email reply drafting, and calendar scheduling.",
-        instruction=(
-            "You manage inbox and calendar tasks. Always use `queue_email_reply` so the user "
-            "can approve any outbound email before it is sent."
-        ),
-        tools=[list_inbox_messages, queue_email_reply, list_calendar_events, schedule_calendar_event],
-    )
+    query_tokens = {tok for tok in re.findall(r"[a-z0-9]+", query.lower()) if len(tok) > 2}
+    scored: list[tuple[int, dict[str, str]]] = []
+    for skill in skills:
+        haystack = f"{skill['name']} {skill.get('trigger_pattern', '')} {skill.get('content', '')}".lower()
+        haystack_tokens = set(re.findall(r"[a-z0-9]+", haystack))
+        overlap = len(query_tokens & haystack_tokens)
+        if overlap > 0:
+            scored.append((overlap, skill))
 
-    finance_agent = Agent(
-        name="finance_subagent",
-        model=DEFAULT_MODEL,
-        description="Tracks upcoming bills and queues bill payments for HITL approval.",
-        instruction=(
-            "You manage bills and expenses. Never auto-pay; always call `queue_bill_payment` "
-            "to place payments into the Human-in-the-Loop approval queue."
-        ),
-        tools=[list_upcoming_bills, queue_bill_payment],
-    )
-
-    return [research_agent, comms_agent, finance_agent]
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [pair[1] for pair in scored[:max_skills]]
 
 
-def build_orchestrator() -> Agent:
-    """Build the root Saathi AI orchestrator agent with frozen USER.md snapshot and skill learning."""
+def build_orchestrator(
+    user_query: str = "",
+    store: MemoryStore | None = None,
+) -> Agent:
+    """Build `saathi_orchestrator` with Frozen USER.md Snapshot, matching SKILL.md files, and sub-agents."""
     snapshot = load_frozen_user_snapshot()
-    memory_store = MemoryStore()
-    known_skills = [f"- {s['name']}: {s['trigger_pattern']}" for s in list_skills()]
-    skills_summary = "\n".join(known_skills) if known_skills else "None yet."
+    memory_store = store or MemoryStore()
 
-    def recall_memory(query: str) -> list[dict[str, Any]]:
-        """Search personal memory using SQLite FTS5."""
+    all_skills = list_skills()
+    matched_skills = select_matching_skills(user_query) if user_query else all_skills
+    skills_catalog = "\n".join(
+        f"- {s['name']}: {s.get('trigger_pattern', '')}" for s in all_skills
+    ) or "None yet."
+    matched_blocks = "\n\n".join(s["content"] for s in matched_skills) or "No specific skill matched."
+
+    def recall_memory(query: str, tool_context: Context | None = None) -> list[dict[str, Any]]:
+        """Tier 0: Search personal memory using SQLite FTS5."""
         return memory_store.search_memories(query=query, limit=5)
 
-    def save_memory(content: str, category: str = "general") -> dict[str, Any]:
+    def save_memory(
+        content: str, category: str = "general", tool_context: Context | None = None
+    ) -> dict[str, Any]:
         """Save a new fact or preference to long-term memory."""
         return memory_store.add_memory(content=content, category=category, source="agent")
 
-    def learn_skill(skill_name: str, trigger_pattern: str, steps_markdown: str) -> dict[str, Any]:
+    def learn_skill(
+        skill_name: str,
+        trigger_pattern: str,
+        steps_markdown: str,
+        tool_context: Context | None = None,
+    ) -> dict[str, Any]:
         """Create or update a reusable SKILL.md workflow after completing a multi-step task."""
         return create_or_update_skill(
             skill_name=skill_name,
@@ -95,23 +87,31 @@ def build_orchestrator() -> Agent:
         description="Saathi AI — Personal Staff Orchestrator.",
         instruction=(
             "You are Saathi AI, a proactive, trustworthy personal staff assistant.\n"
-            "Delegate specialized tasks to your sub-agents (research, comms, finance) and use "
-            "memory tools to recall or store user preferences.\n"
+            "Delegate tasks to your ephemeral sub-agents:\n"
+            "- `inbox_calendar_agent` for emails, calendar conflicts, and scheduling drafts\n"
+            "- `errand_finance_agent` for bills, refund claims, bookings, and form payloads\n"
+            "- `web_research_agent` for external policy lookups and vendor support pages\n\n"
+            "Enforce Human-in-the-Loop (HITL) Rules strictly:\n"
+            "- Tier 0 (Read/Research): Run autonomously.\n"
+            "- Tier 1 (Draft Email / Calendar Hold / Form Draft): Run autonomously; save to action_log as DRAFTED.\n"
+            "- Tier 2 (Send Email / Pay Bill / Submit Form / Confirm Booking): NEVER execute directly. "
+            "Write to action_log as PENDING_APPROVAL and return the approval request card. Execution happens "
+            "only when `/api/actions/{id}/approve` is called.\n\n"
             "Whenever you complete a multi-step user workflow for the first time, call `learn_skill` "
-            "to persist the reusable workflow as a SKILL.md file.\n"
-            "Never perform irreversible external actions directly; route them through the HITL queue.\n\n"
+            "to persist it as a SKILL.md file.\n\n"
             f"Frozen User Snapshot (hash={snapshot.raw_hash}, loaded_at={snapshot.loaded_at}):\n"
             f"{snapshot.summary}\n\n"
-            f"Available Learned Skills:\n{skills_summary}"
+            f"Skill Catalog:\n{skills_catalog}\n\n"
+            f"Matched SKILL.md Instructions:\n{matched_blocks}"
         ),
         tools=[recall_memory, save_memory, learn_skill, list_skills],
-        sub_agents=build_ephemeral_subagents(),
+        sub_agents=build_ephemeral_subagents(store=memory_store),
     )
 
 
 async def run_chat(message: str, session_id: str = "default") -> dict[str, Any]:
-    """Run a user message through the PII masker and Google ADK orchestrator."""
-    masked = mask_pii(message)
+    """Mask PII, run `saathi_orchestrator`, and return reply + any HITL approval cards."""
+    masked = pii_vault.mask_text(message, session_id=session_id)
     api_key = os.getenv("GOOGLE_API_KEY", "").strip()
 
     if not api_key or api_key == "your_google_api_key_here":
@@ -123,30 +123,52 @@ async def run_chat(message: str, session_id: str = "default") -> dict[str, Any]:
             ),
             "masked_input": masked.masked_text,
             "pii_redacted_count": len(masked.replacements),
+            "approval_cards": [],
+            "drafts": [],
             "mode": "mock_unconfigured",
         }
 
-    orchestrator = build_orchestrator()
+    orchestrator = build_orchestrator(user_query=masked.masked_text)
     runner = Runner(agent=orchestrator, app_name=APP_NAME, session_service=_session_service)
 
-    session = await _session_service.get_session(app_name=APP_NAME, user_id="local_user", session_id=session_id)
+    session = await _session_service.get_session(
+        app_name=APP_NAME, user_id="local_user", session_id=session_id
+    )
     if session is None:
-        await _session_service.create_session(app_name=APP_NAME, user_id="local_user", session_id=session_id)
+        session = await _session_service.create_session(
+            app_name=APP_NAME,
+            user_id="local_user",
+            session_id=session_id,
+            state={"session_id": session_id, "approval_cards": [], "drafts": []},
+        )
 
     content = types.Content(role="user", parts=[types.Part(text=masked.masked_text)])
     reply_chunks: list[str] = []
 
-    async for event in runner.run_async(user_id="local_user", session_id=session_id, new_message=content):
+    async for event in runner.run_async(
+        user_id="local_user", session_id=session_id, new_message=content
+    ):
         if event.is_final_response() and event.content and event.content.parts:
             for part in event.content.parts:
                 if getattr(part, "text", None):
                     reply_chunks.append(part.text)
 
+    updated_session = await _session_service.get_session(
+        app_name=APP_NAME, user_id="local_user", session_id=session_id
+    )
+    state = updated_session.state if updated_session else {}
     raw_reply = "\n".join(reply_chunks).strip() or "Done."
-    restored_reply = unmask_pii(raw_reply, masked.replacements)
+    restored_reply = pii_vault.unmask_local(
+        raw_reply,
+        session_id=session_id,
+        approved=True,
+        extra_replacements=masked.replacements,
+    )
     return {
         "reply": restored_reply,
         "masked_input": masked.masked_text,
         "pii_redacted_count": len(masked.replacements),
+        "approval_cards": state.get("approval_cards", []),
+        "drafts": state.get("drafts", []),
         "mode": "adk_live",
     }

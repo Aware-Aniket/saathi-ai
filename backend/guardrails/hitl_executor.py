@@ -1,0 +1,136 @@
+"""Tiered Human-in-the-Loop (HITL) enforcement and approved local execution."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from backend.guardrails.pii_masker import pii_vault
+from backend.memory.store import ActionStatus, MemoryStore
+from backend.tools.bill_tool import (
+    execute_confirm_booking,
+    execute_pay_bill,
+    execute_submit_form,
+)
+from backend.tools.calendar_tool import schedule_calendar_event
+from backend.tools.inbox_tool import execute_send_email
+
+
+def record_tier1_draft(
+    store: MemoryStore,
+    *,
+    agent_name: str,
+    action_type: str,
+    payload: dict[str, Any],
+    idempotency_key: str,
+) -> dict[str, Any]:
+    """Tier 1: Autonomous draft saved to action_log with status DRAFTED."""
+    return store.log_action(
+        agent_name=agent_name,
+        action_type=action_type,
+        tier="TIER_1",
+        payload=payload,
+        status=ActionStatus.DRAFTED,
+        idempotency_key=idempotency_key,
+    )
+
+
+def request_tier2_approval(
+    store: MemoryStore,
+    *,
+    agent_name: str,
+    action_type: str,
+    title: str,
+    payload: dict[str, Any],
+    idempotency_key: str,
+) -> dict[str, Any]:
+    """Tier 2: NEVER executes directly. Logs PENDING_APPROVAL and returns approval card."""
+    masked_payload, _ = pii_vault.mask_payload(payload)
+    stored_payload = dict(masked_payload) if isinstance(masked_payload, dict) else {"data": masked_payload}
+    stored_payload.setdefault("title", title)
+
+    row = store.log_action(
+        agent_name=agent_name,
+        action_type=action_type,
+        tier="TIER_2",
+        payload=stored_payload,
+        status=ActionStatus.PENDING_APPROVAL,
+        idempotency_key=idempotency_key,
+    )
+
+    return {
+        "card_type": "approval_request",
+        "action_id": row["id"],
+        "idempotency_key": row["idempotency_key"],
+        "agent_name": row["agent_name"],
+        "action_type": row["action_type"],
+        "tier": row["tier"],
+        "title": title,
+        "status": row["status"],
+        "payload": row["payload"],
+        "created_at": row["timestamp"],
+        "approve_endpoint": f"/api/actions/{row['id']}/approve",
+        "reject_endpoint": f"/api/actions/{row['id']}/reject",
+    }
+
+
+def _dispatch_approved_execution(
+    action_type: str, payload: dict[str, Any], *, session_id: str = "default"
+) -> dict[str, Any]:
+    """Execute a Tier 2 action locally after explicit human approval."""
+    if action_type == "send_email":
+        return execute_send_email(payload, session_id=session_id)
+    if action_type == "pay_bill":
+        return execute_pay_bill(payload, session_id=session_id)
+    if action_type == "submit_form":
+        return execute_submit_form(payload, session_id=session_id)
+    if action_type == "confirm_booking":
+        return execute_confirm_booking(payload, session_id=session_id)
+    if action_type == "confirm_calendar":
+        return schedule_calendar_event(
+            title=payload.get("title", "Calendar Event"),
+            start=payload.get("start", ""),
+            end=payload.get("end", ""),
+            location=payload.get("location", "TBD"),
+            session_id=session_id,
+        )
+    return {
+        "status": "executed",
+        "action_type": action_type,
+        "payload": pii_vault.unmask_local(payload, session_id=session_id, approved=True),
+    }
+
+
+def approve_and_execute_action(
+    store: MemoryStore, action_id: int, *, session_id: str = "default"
+) -> dict[str, Any]:
+    """Approve a PENDING_APPROVAL action and execute it locally with PII unmasking."""
+    record = store.get_action_by_id(action_id)
+    if record is None:
+        raise KeyError(f"Action {action_id} not found")
+
+    if record["status"] == ActionStatus.EXECUTED.value:
+        return {"action": record, "execution_result": record["payload"].get("execution_result"), "already_executed": True}
+
+    if record["status"] != ActionStatus.PENDING_APPROVAL.value:
+        raise ValueError(f"Action {action_id} cannot be approved from status '{record['status']}'")
+
+    store.update_action_by_id(action_id, ActionStatus.APPROVED)
+    execution_result = _dispatch_approved_execution(
+        record["action_type"], record["payload"], session_id=session_id
+    )
+
+    updated_payload = dict(record["payload"])
+    updated_payload["execution_result"] = execution_result
+    final_record = store.update_action_by_id(action_id, ActionStatus.EXECUTED, payload=updated_payload)
+    return {"action": final_record, "execution_result": execution_result, "already_executed": False}
+
+
+def reject_action(store: MemoryStore, action_id: int) -> dict[str, Any]:
+    """Reject a PENDING_APPROVAL action without executing it."""
+    record = store.get_action_by_id(action_id)
+    if record is None:
+        raise KeyError(f"Action {action_id} not found")
+    if record["status"] != ActionStatus.PENDING_APPROVAL.value:
+        raise ValueError(f"Action {action_id} cannot be rejected from status '{record['status']}'")
+    updated = store.update_action_by_id(action_id, ActionStatus.REJECTED)
+    return {"action": updated}
