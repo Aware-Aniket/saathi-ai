@@ -25,6 +25,12 @@ interface ChatMessage {
   text: string
   subAgents?: string[]
   olostepTools?: string[]
+  olostepOutput?: {
+    status?: string
+    masked_query?: string
+    answer?: string
+    sources?: string[]
+  } | null
   matchedSkills?: string[]
   piiRedactedCount?: number
   mode?: string
@@ -98,6 +104,10 @@ export default function App() {
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [seeding, setSeeding] = useState(false)
+  const [runningWalkthrough, setRunningWalkthrough] = useState(false)
+  const [demoSeeded, setDemoSeeded] = useState(false)
+  const [errandTriggered, setErrandTriggered] = useState(false)
+  const [actionApproved, setActionApproved] = useState(false)
 
   const refreshAll = async (q = memorySearch) => {
     try {
@@ -155,11 +165,15 @@ export default function App() {
           text: data.reply,
           subAgents: data.sub_agents_used || [],
           olostepTools: data.olostep_tools_used || [],
+          olostepOutput: data.olostep_output || null,
           matchedSkills: data.matched_skills || [],
           piiRedactedCount: data.pii_redacted_count || 0,
           mode: data.mode,
         },
       ])
+      if ((data.sub_agents_used || []).length > 0 || (data.approval_cards || []).length > 0) {
+        setErrandTriggered(true)
+      }
       await refreshAll()
     } catch (err) {
       setMessages((prev) => [
@@ -186,6 +200,7 @@ export default function App() {
       const res = await fetch('/api/demo/seed', { method: 'POST' })
       if (res.ok) {
         const data = await res.json()
+        setDemoSeeded(true)
         setMessages((prev) => [
           ...prev,
           {
@@ -197,6 +212,22 @@ export default function App() {
       }
     } finally {
       setSeeding(false)
+    }
+  }
+
+  const handleRunWalkthrough = async () => {
+    if (runningWalkthrough || sending || seeding) return
+    setRunningWalkthrough(true)
+    try {
+      if (!demoSeeded) {
+        await handleLoadDemo()
+      }
+      await submitPrompt(
+        'Check my inbox and memory for delayed order/flight refunds (Order ORD-A3-7741, callback +91 98765 43210), look up Horizon Air refund policy via Olostep, draft a refund claim (Tier 1), and queue an escalation email for approval (Tier 2).',
+      )
+      setActiveTab('audit')
+    } finally {
+      setRunningWalkthrough(false)
     }
   }
 
@@ -212,6 +243,8 @@ export default function App() {
       const res = await fetch(url, { method: 'POST' })
       if (res.ok && decision === 'approve') {
         const result = await res.json()
+        setActionApproved(true)
+        setActiveTab('audit')
         setMessages((prev) => [
           ...prev,
           {
@@ -300,6 +333,64 @@ export default function App() {
           </span>
         </div>
       </header>
+
+      {/* 1-Click Judge Demo Walkthrough Bar */}
+      <div className="border-b border-slate-800/80 bg-slate-900/40 px-5 py-2.5">
+        <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-slate-400 font-medium mr-1">Demo Walkthrough:</span>
+            <span
+              className={`px-2 py-0.5 rounded-full border ${
+                demoSeeded
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-400'
+              }`}
+            >
+              1. Load Demo Data
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-full border ${
+                errandTriggered
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-400'
+              }`}
+            >
+              2. Trigger Errand &amp; Olostep
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-full border ${
+                actionApproved || actions.some((a) => a.status === 'EXECUTED')
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-400'
+              }`}
+            >
+              3. Approve Tier 2 Action
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveTab('skills')}
+              className="px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+            >
+              4. View SKILL.md ({skills.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('audit')}
+              className="px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+            >
+              5. View ACTION_LOG ({actions.length})
+            </button>
+          </div>
+          <button
+            type="button"
+            disabled={runningWalkthrough || sending}
+            onClick={handleRunWalkthrough}
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-medium transition"
+          >
+            {runningWalkthrough ? 'Running Walkthrough...' : '1-Click Demo Walkthrough'}
+          </button>
+        </div>
+      </div>
 
       {/* 3-Panel Main Grid */}
       <main className="flex-1 max-w-[1600px] w-full mx-auto p-4 lg:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -416,6 +507,22 @@ export default function App() {
                       )}
                     </div>
                   )}
+
+                {m.role === 'assistant' && m.olostepOutput && (
+                  <div className="mt-1.5 max-w-[92%] rounded-xl bg-cyan-950/30 border border-cyan-500/30 p-2.5 text-[11px] text-cyan-100 space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-cyan-300 font-medium">
+                      <span>Olostep Web Lookup ({m.olostepOutput.status})</span>
+                      {m.olostepOutput.masked_query && (
+                        <span className="text-[10px] text-cyan-400 truncate max-w-[200px]">
+                          Query: {m.olostepOutput.masked_query}
+                        </span>
+                      )}
+                    </div>
+                    {m.olostepOutput.answer && (
+                      <p className="text-slate-300 leading-snug">{m.olostepOutput.answer}</p>
+                    )}
+                  </div>
+                )}
               </div>
             ))}
           </div>

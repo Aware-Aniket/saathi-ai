@@ -4,3 +4,4 @@ uvicorn[standard]
 olostep
 python-dotenv
 pydantic
+pytest

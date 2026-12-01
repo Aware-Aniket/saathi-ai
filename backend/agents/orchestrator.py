@@ -156,6 +156,7 @@ def _run_local_fallback(
     sections: list[str] = []
 
     if "bill" in lower or "bescom" in lower or "pay" in lower:
+        olostep_result = None
         bills = list_upcoming_bills()
         sub_agents_used.append("errand_finance_agent")
         tools_used.extend(["check_upcoming_bills", "request_bill_payment"])
@@ -232,15 +233,27 @@ def _run_local_fallback(
             idempotency_key="send_email:ORD-A3-7741:escalation",
         )
         approval_cards.append(card)
+        olostep_result: dict[str, Any] | None = None
+        if web_res:
+            olostep_result = {
+                "status": web_res.get("status"),
+                "masked_query": web_res.get("masked_query"),
+                "answer": str(web_res.get("answer", ""))[:350],
+                "sources": web_res.get("sources", []),
+            }
         sections.append(
-            f"1. Researched Horizon Air refund policy via Olostep (`{web_res.get('status')}`).\n"
+            f"1. Researched Horizon Air refund policy via Olostep (`{web_res.get('status')}`): "
+            f"{str(web_res.get('answer', ''))[:160]}\n"
             f"2. Saved Tier 1 refund claim draft #{draft['id']} (`DRAFTED`).\n"
             f"3. Queued Tier 2 escalation email #{card['action_id']} (`PENDING_APPROVAL`) with PII masked."
         )
 
     elif "calendar" in lower or "conflict" in lower or "clinic" in lower:
+        olostep_result = None
         sub_agents_used.append("inbox_calendar_agent")
-        tools_used.extend(["detect_calendar_conflicts", "draft_calendar_hold", "request_send_email"])
+        tools_used.extend(
+            ["detect_calendar_conflicts", "draft_calendar_hold", "request_send_email", "learn_skill"]
+        )
         conflict_11 = check_calendar_conflicts("2026-12-03T11:00:00+05:30", "2026-12-03T11:45:00+05:30")
         conflict_1730 = check_calendar_conflicts("2026-12-03T17:30:00+05:30", "2026-12-03T18:15:00+05:30")
         draft = record_tier1_draft(
@@ -269,12 +282,24 @@ def _run_local_fallback(
             idempotency_key="send_email:clinic:2026-12-03T17:30",
         )
         approval_cards.append(card)
+        learned = create_or_update_skill(
+            skill_name="clinic_conflict_scheduler",
+            trigger_pattern="Resolve clinic appointment calendar conflicts and queue slot confirmation",
+            steps_markdown=(
+                "1. Inspect clinic appointment email for candidate times.\n"
+                "2. Check calendar conflicts via `detect_calendar_conflicts`.\n"
+                "3. Save a Tier 1 `calendar_hold` (`DRAFTED`) for the conflict-free slot.\n"
+                "4. Queue a Tier 2 confirmation email (`PENDING_APPROVAL`) for HITL approval."
+            ),
+        )
         sections.append(
             f"Checked 2026-12-03 slots: 11:00 IST conflicts (`{conflict_11['has_conflict']}`), "
             f"17:30 IST is free (`{not conflict_1730['has_conflict']}`).\n"
-            f"Saved Tier 1 calendar hold #{draft['id']} (`DRAFTED`) and queued Tier 2 confirmation email #{card['action_id']} (`PENDING_APPROVAL`)."
+            f"Saved Tier 1 calendar hold #{draft['id']} (`DRAFTED`), queued Tier 2 confirmation email "
+            f"#{card['action_id']} (`PENDING_APPROVAL`), and auto-learned skill `{learned['skill_name']}`."
         )
     else:
+        olostep_result = None
         inbox = list_inbox_messages(limit=3)
         memories = store.search_memories(masked_text, limit=3)
         sections.append(
@@ -290,6 +315,7 @@ def _run_local_fallback(
         "drafts": drafts,
         "sub_agents_used": sub_agents_used,
         "olostep_tools_used": olostep_tools_used,
+        "olostep_output": olostep_result,
         "tools_used": tools_used,
         "matched_skills": matched_skills,
         "mode": "local_fallback",
