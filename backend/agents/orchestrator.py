@@ -11,7 +11,12 @@ from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
 from backend.guardrails.pii_masker import mask_pii, unmask_pii
-from backend.memory.store import MemoryStore, load_user_profile
+from backend.memory import (
+    MemoryStore,
+    create_or_update_skill,
+    list_skills,
+    load_frozen_user_snapshot,
+)
 from backend.tools.bill_tool import list_upcoming_bills, queue_bill_payment
 from backend.tools.calendar_tool import list_calendar_events, schedule_calendar_event
 from backend.tools.inbox_tool import list_inbox_messages, queue_email_reply
@@ -62,9 +67,11 @@ def build_ephemeral_subagents() -> list[Agent]:
 
 
 def build_orchestrator() -> Agent:
-    """Build the root Saathi AI orchestrator agent."""
-    user_context = load_user_profile()
+    """Build the root Saathi AI orchestrator agent with frozen USER.md snapshot and skill learning."""
+    snapshot = load_frozen_user_snapshot()
     memory_store = MemoryStore()
+    known_skills = [f"- {s['name']}: {s['trigger_pattern']}" for s in list_skills()]
+    skills_summary = "\n".join(known_skills) if known_skills else "None yet."
 
     def recall_memory(query: str) -> list[dict[str, Any]]:
         """Search personal memory using SQLite FTS5."""
@@ -74,6 +81,14 @@ def build_orchestrator() -> Agent:
         """Save a new fact or preference to long-term memory."""
         return memory_store.add_memory(content=content, category=category, source="agent")
 
+    def learn_skill(skill_name: str, trigger_pattern: str, steps_markdown: str) -> dict[str, Any]:
+        """Create or update a reusable SKILL.md workflow after completing a multi-step task."""
+        return create_or_update_skill(
+            skill_name=skill_name,
+            trigger_pattern=trigger_pattern,
+            steps_markdown=steps_markdown,
+        )
+
     return Agent(
         name="saathi_orchestrator",
         model=DEFAULT_MODEL,
@@ -82,10 +97,14 @@ def build_orchestrator() -> Agent:
             "You are Saathi AI, a proactive, trustworthy personal staff assistant.\n"
             "Delegate specialized tasks to your sub-agents (research, comms, finance) and use "
             "memory tools to recall or store user preferences.\n"
+            "Whenever you complete a multi-step user workflow for the first time, call `learn_skill` "
+            "to persist the reusable workflow as a SKILL.md file.\n"
             "Never perform irreversible external actions directly; route them through the HITL queue.\n\n"
-            f"User Profile Context:\n{user_context}"
+            f"Frozen User Snapshot (hash={snapshot.raw_hash}, loaded_at={snapshot.loaded_at}):\n"
+            f"{snapshot.summary}\n\n"
+            f"Available Learned Skills:\n{skills_summary}"
         ),
-        tools=[recall_memory, save_memory],
+        tools=[recall_memory, save_memory, learn_skill, list_skills],
         sub_agents=build_ephemeral_subagents(),
     )
 

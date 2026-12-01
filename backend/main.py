@@ -12,7 +12,12 @@ from pydantic import BaseModel, Field
 
 from backend.agents.orchestrator import run_chat
 from backend.guardrails.approval_queue import ApprovalQueue
-from backend.memory.store import MemoryStore, list_skills, load_user_profile
+from backend.memory import (
+    MemoryStore,
+    list_skills,
+    load_frozen_user_snapshot,
+    load_user_profile,
+)
 from backend.tools.bill_tool import list_upcoming_bills
 from backend.tools.calendar_tool import list_calendar_events
 from backend.tools.inbox_tool import list_inbox_messages
@@ -75,12 +80,30 @@ async def chat_endpoint(req: ChatRequest) -> dict[str, Any]:
 @app.get("/api/memory")
 def get_memories(q: str = "", limit: int = 20) -> dict[str, Any]:
     items = memory_store.search_memories(q, limit=limit) if q else memory_store.list_memories(limit=limit)
-    return {"items": items, "user_profile": load_user_profile()}
+    snapshot = load_frozen_user_snapshot()
+    return {
+        "items": items,
+        "user_profile": load_user_profile(),
+        "frozen_snapshot": {
+            "summary": snapshot.summary,
+            "raw_hash": snapshot.raw_hash,
+            "loaded_at": snapshot.loaded_at,
+        },
+    }
 
 
 @app.post("/api/memory")
 def create_memory(req: MemoryCreateRequest) -> dict[str, Any]:
     return memory_store.add_memory(content=req.content, category=req.category, source="user")
+
+
+@app.get("/api/actions")
+def get_action_log(status: str | None = None, limit: int = 50) -> dict[str, Any]:
+    try:
+        items = memory_store.list_action_log(status=status, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"items": items}
 
 
 @app.get("/api/skills")
