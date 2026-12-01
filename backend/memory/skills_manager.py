@@ -9,6 +9,7 @@ from typing import Any
 
 MEMORY_DIR = Path(__file__).resolve().parent
 SKILLS_DIR = MEMORY_DIR / "skills"
+STARTER_SKILL_NAMES = {"refund_chaser", "bill_manager"}
 
 
 def _slugify_skill_name(skill_name: str) -> str:
@@ -85,13 +86,13 @@ def create_or_update_skill(
     }
 
 
-def list_skills(skills_dir: Path | str | None = None) -> list[dict[str, str]]:
+def list_skills(skills_dir: Path | str | None = None) -> list[dict[str, Any]]:
     """Discover all markdown skill files under backend/memory/skills/."""
     target_dir = Path(skills_dir) if skills_dir else SKILLS_DIR
     if not target_dir.exists():
         return []
 
-    skills: list[dict[str, str]] = []
+    skills: list[dict[str, Any]] = []
     for skill_file in sorted(target_dir.glob("*.md")):
         if skill_file.name.lower() == "readme.md":
             continue
@@ -100,10 +101,15 @@ def list_skills(skills_dir: Path | str | None = None) -> list[dict[str, str]]:
             rel_path = str(skill_file.relative_to(MEMORY_DIR.parent.parent))
         except ValueError:
             rel_path = str(skill_file)
+        name = _extract_frontmatter_field(content, "name") or skill_file.stem
         skills.append(
             {
-                "name": _extract_frontmatter_field(content, "name") or skill_file.stem,
+                "name": name,
                 "trigger_pattern": _extract_frontmatter_field(content, "trigger_pattern") or "",
+                "created_at": _extract_frontmatter_field(content, "created_at") or "",
+                "updated_at": _extract_frontmatter_field(content, "updated_at") or "",
+                "is_starter": name in STARTER_SKILL_NAMES,
+                "is_newly_learned": name not in STARTER_SKILL_NAMES,
                 "path": rel_path,
                 "content": content,
             }

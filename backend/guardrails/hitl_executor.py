@@ -77,15 +77,15 @@ def _dispatch_approved_execution(
     action_type: str, payload: dict[str, Any], *, session_id: str = "default"
 ) -> dict[str, Any]:
     """Execute a Tier 2 action locally after explicit human approval."""
-    if action_type == "send_email":
+    if action_type in {"send_email", "draft_email"}:
         return execute_send_email(payload, session_id=session_id)
     if action_type == "pay_bill":
         return execute_pay_bill(payload, session_id=session_id)
-    if action_type == "submit_form":
+    if action_type in {"submit_form", "form_draft", "refund_claim_draft"}:
         return execute_submit_form(payload, session_id=session_id)
     if action_type == "confirm_booking":
         return execute_confirm_booking(payload, session_id=session_id)
-    if action_type == "confirm_calendar":
+    if action_type in {"confirm_calendar", "calendar_hold"}:
         return schedule_calendar_event(
             title=payload.get("title", "Calendar Event"),
             start=payload.get("start", ""),
@@ -98,6 +98,23 @@ def _dispatch_approved_execution(
         "action_type": action_type,
         "payload": pii_vault.unmask_local(payload, session_id=session_id, approved=True),
     }
+
+
+def promote_draft_to_approval(store: MemoryStore, action_id: int) -> dict[str, Any]:
+    """Promote a DRAFTED Tier 1 action into PENDING_APPROVAL for human sign-off."""
+    record = store.get_action_by_id(action_id)
+    if record is None:
+        raise KeyError(f"Action {action_id} not found")
+    if record["status"] != ActionStatus.DRAFTED.value:
+        raise ValueError(f"Action {action_id} is '{record['status']}', expected DRAFTED")
+    updated = store.update_action_by_id(action_id, ActionStatus.PENDING_APPROVAL)
+    return {"action": updated}
+
+
+def preview_action_unmasked(payload: dict[str, Any], *, session_id: str = "default") -> dict[str, Any]:
+    """Generate a local-only unmasked preview for the human reviewer in the HITL UI."""
+    result = pii_vault.unmask_local(payload, session_id=session_id, approved=True)
+    return result if isinstance(result, dict) else {"value": result}
 
 
 def approve_and_execute_action(
@@ -126,11 +143,11 @@ def approve_and_execute_action(
 
 
 def reject_action(store: MemoryStore, action_id: int) -> dict[str, Any]:
-    """Reject a PENDING_APPROVAL action without executing it."""
+    """Reject a DRAFTED or PENDING_APPROVAL action without executing it."""
     record = store.get_action_by_id(action_id)
     if record is None:
         raise KeyError(f"Action {action_id} not found")
-    if record["status"] != ActionStatus.PENDING_APPROVAL.value:
+    if record["status"] not in {ActionStatus.PENDING_APPROVAL.value, ActionStatus.DRAFTED.value}:
         raise ValueError(f"Action {action_id} cannot be rejected from status '{record['status']}'")
     updated = store.update_action_by_id(action_id, ActionStatus.REJECTED)
     return {"action": updated}

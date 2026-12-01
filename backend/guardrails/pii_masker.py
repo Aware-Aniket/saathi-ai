@@ -144,9 +144,11 @@ class PIIMaskingVault:
             raise PermissionError("PII unmasking is only permitted inside approved local execution tools.")
 
         with self._lock:
-            mapping = dict(self._sessions.get(session_id, {}))
-            if not mapping and session_id != "default":
-                mapping = dict(self._sessions.get("default", {}))
+            mapping: dict[str, str] = {}
+            for sid, smap in self._sessions.items():
+                if sid != session_id:
+                    mapping.update(smap)
+            mapping.update(self._sessions.get(session_id, {}))
             if extra_replacements:
                 mapping.update(extra_replacements)
 

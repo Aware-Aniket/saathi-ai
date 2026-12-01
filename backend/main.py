@@ -12,7 +12,12 @@ from pydantic import BaseModel, Field
 
 from backend.agents.orchestrator import run_chat
 from backend.guardrails.approval_queue import ApprovalQueue
-from backend.guardrails.hitl_executor import approve_and_execute_action, reject_action
+from backend.guardrails.hitl_executor import (
+    approve_and_execute_action,
+    preview_action_unmasked,
+    promote_draft_to_approval,
+    reject_action,
+)
 from backend.memory import (
     MemoryStore,
     list_skills,
@@ -76,7 +81,7 @@ def health_check() -> dict[str, Any]:
 
 @app.post("/api/chat")
 async def chat_endpoint(req: ChatRequest) -> dict[str, Any]:
-    return await run_chat(message=req.message, session_id=req.session_id)
+    return await run_chat(message=req.message, session_id=req.session_id, store=memory_store)
 
 
 @app.get("/api/memory")
@@ -100,12 +105,30 @@ def create_memory(req: MemoryCreateRequest) -> dict[str, Any]:
 
 
 @app.get("/api/actions")
-def get_action_log(status: str | None = None, limit: int = 50) -> dict[str, Any]:
+def get_action_log(
+    status: str | None = None,
+    limit: int = 50,
+    include_preview: bool = True,
+    session_id: str = "default",
+) -> dict[str, Any]:
     try:
         items = memory_store.list_action_log(status=status, limit=limit)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if include_preview:
+        for item in items:
+            item["unmasked_preview"] = preview_action_unmasked(item["payload"], session_id=session_id)
     return {"items": items}
+
+
+@app.post("/api/actions/{action_id}/submit")
+def submit_draft_endpoint(action_id: int) -> dict[str, Any]:
+    try:
+        return promote_draft_to_approval(memory_store, action_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/api/actions/{action_id}/approve")

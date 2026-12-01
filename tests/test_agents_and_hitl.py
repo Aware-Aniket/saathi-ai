@@ -65,12 +65,17 @@ def test_pii_masking_vault_and_external_web_masking(monkeypatch: pytest.MonkeyPa
 def test_orchestrator_and_subagents_structure() -> None:
     agent = build_orchestrator(user_query="Chase my airline refund and check upcoming bills")
     assert agent.name == "saathi_orchestrator"
+    assert "{" not in str(agent.instruction)
+    assert "}" not in str(agent.instruction)
     sub_names = [sa.name for sa in agent.sub_agents]
     assert sub_names == [
         "inbox_calendar_agent",
         "errand_finance_agent",
         "web_research_agent",
     ]
+    for sa in agent.sub_agents:
+        assert "{" not in str(sa.instruction)
+        assert "}" not in str(sa.instruction)
 
     matched = select_matching_skills("I need to track a pending refund for a cancelled order")
     assert any(s["name"] == "refund_chaser" for s in matched)
@@ -153,3 +158,36 @@ def test_tier2_reject_prevents_execution(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError):
         approve_and_execute_action(store, card["action_id"])
+
+
+def test_draft_promote_and_unmasked_preview(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = MemoryStore(db_path=tmp_path / "preview_test.db")
+    monkeypatch.setattr(main_module, "memory_store", store)
+
+    pii_vault.clear_session("dashboard")
+    masked_msg = pii_vault.mask_text("Call +91 98765 43210 for Order ORD-88123", session_id="dashboard")
+    draft = record_tier1_draft(
+        store,
+        agent_name="inbox_calendar_agent",
+        action_type="draft_email",
+        payload={"recipient": "help@vendor.example.com", "body": masked_msg.masked_text},
+        idempotency_key="draft_email:preview-1",
+    )
+    assert draft["status"] == ActionStatus.DRAFTED.value
+
+    client = TestClient(main_module.app)
+    actions_res = client.get("/api/actions?include_preview=true&session_id=dashboard").json()
+    item = actions_res["items"][0]
+    assert "{{USER_PHONE}}" in item["payload"]["body"]
+    assert "+91 98765 43210" in item["unmasked_preview"]["body"]
+    assert "ORD-88123" in item["unmasked_preview"]["body"]
+
+    # Promote DRAFTED -> PENDING_APPROVAL -> Approve & Execute
+    promoted = client.post(f"/api/actions/{draft['id']}/submit")
+    assert promoted.status_code == 200
+    assert promoted.json()["action"]["status"] == ActionStatus.PENDING_APPROVAL.value
+
+    approved = client.post(f"/api/actions/{draft['id']}/approve?session_id=dashboard")
+    assert approved.status_code == 200
+    assert approved.json()["action"]["status"] == ActionStatus.EXECUTED.value
+    assert "+91 98765 43210" in approved.json()["execution_result"]["body"]

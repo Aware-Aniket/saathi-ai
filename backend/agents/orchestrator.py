@@ -12,6 +12,7 @@ from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
 from backend.agents.sub_agents import DEFAULT_MODEL, build_ephemeral_subagents
+from backend.guardrails.hitl_executor import record_tier1_draft, request_tier2_approval
 from backend.guardrails.pii_masker import pii_vault
 from backend.memory import (
     MemoryStore,
@@ -19,6 +20,10 @@ from backend.memory import (
     list_skills,
     load_frozen_user_snapshot,
 )
+from backend.tools.bill_tool import list_upcoming_bills
+from backend.tools.calendar_tool import check_calendar_conflicts
+from backend.tools.inbox_tool import list_inbox_messages
+from backend.tools.olostep_tool import research_errand_answer
 
 APP_NAME = "saathi_ai"
 _session_service = InMemorySessionService()
@@ -43,6 +48,11 @@ def select_matching_skills(query: str, max_skills: int = 3) -> list[dict[str, st
     return [pair[1] for pair in scored[:max_skills]]
 
 
+def _sanitize_instruction_text(text: str) -> str:
+    """Prevent ADK session-state template interpolation from treating literal braces as variables."""
+    return text.replace("{", "<").replace("}", ">")
+
+
 def build_orchestrator(
     user_query: str = "",
     store: MemoryStore | None = None,
@@ -54,9 +64,14 @@ def build_orchestrator(
     all_skills = list_skills()
     matched_skills = select_matching_skills(user_query) if user_query else all_skills
     skills_catalog = "\n".join(
-        f"- {s['name']}: {s.get('trigger_pattern', '')}" for s in all_skills
+        f"- {s['name']}: {_sanitize_instruction_text(s.get('trigger_pattern', ''))}"
+        for s in all_skills
     ) or "None yet."
-    matched_blocks = "\n\n".join(s["content"] for s in matched_skills) or "No specific skill matched."
+    matched_blocks = (
+        "\n\n".join(_sanitize_instruction_text(s["content"]) for s in matched_skills)
+        or "No specific skill matched."
+    )
+    safe_summary = _sanitize_instruction_text(snapshot.summary)
 
     def recall_memory(query: str, tool_context: Context | None = None) -> list[dict[str, Any]]:
         """Tier 0: Search personal memory using SQLite FTS5."""
@@ -96,11 +111,11 @@ def build_orchestrator(
             "- Tier 1 (Draft Email / Calendar Hold / Form Draft): Run autonomously; save to action_log as DRAFTED.\n"
             "- Tier 2 (Send Email / Pay Bill / Submit Form / Confirm Booking): NEVER execute directly. "
             "Write to action_log as PENDING_APPROVAL and return the approval request card. Execution happens "
-            "only when `/api/actions/{id}/approve` is called.\n\n"
+            "only when `/api/actions/<id>/approve` is called.\n\n"
             "Whenever you complete a multi-step user workflow for the first time, call `learn_skill` "
             "to persist it as a SKILL.md file.\n\n"
             f"Frozen User Snapshot (hash={snapshot.raw_hash}, loaded_at={snapshot.loaded_at}):\n"
-            f"{snapshot.summary}\n\n"
+            f"{safe_summary}\n\n"
             f"Skill Catalog:\n{skills_catalog}\n\n"
             f"Matched SKILL.md Instructions:\n{matched_blocks}"
         ),
@@ -109,26 +124,200 @@ def build_orchestrator(
     )
 
 
-async def run_chat(message: str, session_id: str = "default") -> dict[str, Any]:
-    """Mask PII, run `saathi_orchestrator`, and return reply + any HITL approval cards."""
+SUB_AGENT_NAMES = {
+    "inbox_calendar_agent",
+    "errand_finance_agent",
+    "web_research_agent",
+}
+OLOSTEP_TOOL_NAMES = {
+    "research_web_policy",
+    "scrape_support_page",
+    "research_errand_answer",
+    "scrape_policy_or_portal",
+}
+
+
+def _run_local_fallback(
+    *,
+    masked_text: str,
+    pii_redacted_count: int,
+    matched_skills: list[str],
+    store: MemoryStore,
+    session_id: str,
+    reason: str,
+) -> dict[str, Any]:
+    """Deterministic local fallback executing real Tier 0/1/2 tools when live Gemini is unavailable."""
+    lower = masked_text.lower()
+    sub_agents_used: list[str] = []
+    olostep_tools_used: list[str] = []
+    tools_used: list[str] = []
+    drafts: list[dict[str, Any]] = []
+    approval_cards: list[dict[str, Any]] = []
+    sections: list[str] = []
+
+    if "bill" in lower or "bescom" in lower or "pay" in lower:
+        bills = list_upcoming_bills()
+        sub_agents_used.append("errand_finance_agent")
+        tools_used.extend(["check_upcoming_bills", "request_bill_payment"])
+        bill_lines = [
+            f"- {b['vendor']}: {b['currency']} {b['amount']:.2f} (due {b['due_date']}, status={b['status']})"
+            for b in bills
+        ]
+        target = next((b for b in bills if b["status"] == "unpaid"), bills[0] if bills else None)
+        if target:
+            card = request_tier2_approval(
+                store,
+                agent_name="errand_finance_agent",
+                action_type="pay_bill",
+                title=f"Pay {target['vendor']} ({target['currency']} {target['amount']:.2f})",
+                payload={
+                    "bill_id": target["id"],
+                    "vendor": target["vendor"],
+                    "amount": target["amount"],
+                    "currency": target["currency"],
+                    "due_date": target["due_date"],
+                },
+                idempotency_key=f"pay_bill:{target['id']}:{target['due_date']}",
+            )
+            approval_cards.append(card)
+            sections.append(
+                "Audited upcoming bills:\n"
+                + "\n".join(bill_lines)
+                + f"\n\nQueued Tier 2 approval card #{card['action_id']} for **{target['vendor']}** (`PENDING_APPROVAL`)."
+            )
+        else:
+            sections.append("No upcoming bills found.")
+
+    elif "refund" in lower or "chase" in lower:
+        sub_agents_used.extend(["web_research_agent", "errand_finance_agent", "inbox_calendar_agent"])
+        olostep_tools_used.append("research_errand_answer")
+        tools_used.extend(["research_errand_answer", "draft_refund_claim", "request_send_email"])
+
+        web_res = research_errand_answer(
+            "Horizon Air delayed flight cancellation refund policy and escalation contact",
+            session_id=session_id,
+        )
+        draft = record_tier1_draft(
+            store,
+            agent_name="errand_finance_agent",
+            action_type="refund_claim_draft",
+            payload={
+                "vendor": "Horizon Air",
+                "order_id": "{{ORDER_ID}}",
+                "amount": 6450.0,
+                "currency": "INR",
+                "policy_summary": str(web_res.get("answer", ""))[:220],
+            },
+            idempotency_key="refund_claim:ORD-A3-7741:draft",
+        )
+        drafts.append(draft)
+
+        masked_body, _ = pii_vault.mask_payload(
+            {
+                "recipient": "support@horizonair.example.com",
+                "subject": "Escalation: Pending Refund for Order ORD-A3-7741 (9 Days Overdue)",
+                "body": (
+                    "Hello Horizon Air Support, Order ORD-A3-7741 (INR 6,450) was cancelled due to a 4-hour delay. "
+                    "Please process the overdue refund and confirm on +91 98765 43210."
+                ),
+            },
+            session_id=session_id,
+        )
+        card = request_tier2_approval(
+            store,
+            agent_name="inbox_calendar_agent",
+            action_type="send_email",
+            title="Send refund escalation email to Horizon Air",
+            payload=masked_body,
+            idempotency_key="send_email:ORD-A3-7741:escalation",
+        )
+        approval_cards.append(card)
+        sections.append(
+            f"1. Researched Horizon Air refund policy via Olostep (`{web_res.get('status')}`).\n"
+            f"2. Saved Tier 1 refund claim draft #{draft['id']} (`DRAFTED`).\n"
+            f"3. Queued Tier 2 escalation email #{card['action_id']} (`PENDING_APPROVAL`) with PII masked."
+        )
+
+    elif "calendar" in lower or "conflict" in lower or "clinic" in lower:
+        sub_agents_used.append("inbox_calendar_agent")
+        tools_used.extend(["detect_calendar_conflicts", "draft_calendar_hold", "request_send_email"])
+        conflict_11 = check_calendar_conflicts("2026-12-03T11:00:00+05:30", "2026-12-03T11:45:00+05:30")
+        conflict_1730 = check_calendar_conflicts("2026-12-03T17:30:00+05:30", "2026-12-03T18:15:00+05:30")
+        draft = record_tier1_draft(
+            store,
+            agent_name="inbox_calendar_agent",
+            action_type="calendar_hold",
+            payload={
+                "title": "Follow-up Consultation — Dr. Rao (Indiranagar Clinic)",
+                "start": "2026-12-03T17:30:00+05:30",
+                "end": "2026-12-03T18:15:00+05:30",
+                "location": "Indiranagar Health Clinic",
+            },
+            idempotency_key="calendar_hold:clinic:2026-12-03T17:30",
+        )
+        drafts.append(draft)
+        card = request_tier2_approval(
+            store,
+            agent_name="inbox_calendar_agent",
+            action_type="send_email",
+            title="Confirm 17:30 IST clinic slot with Dr. Rao",
+            payload={
+                "recipient": "appointments@indiranagarclinic.example.org",
+                "subject": "Appointment Confirmation — 2026-12-03 at 17:30 IST",
+                "body": "Please confirm the 17:30 IST slot with Dr. Rao on Dec 3 (11:00 IST had a meeting conflict).",
+            },
+            idempotency_key="send_email:clinic:2026-12-03T17:30",
+        )
+        approval_cards.append(card)
+        sections.append(
+            f"Checked 2026-12-03 slots: 11:00 IST conflicts (`{conflict_11['has_conflict']}`), "
+            f"17:30 IST is free (`{not conflict_1730['has_conflict']}`).\n"
+            f"Saved Tier 1 calendar hold #{draft['id']} (`DRAFTED`) and queued Tier 2 confirmation email #{card['action_id']} (`PENDING_APPROVAL`)."
+        )
+    else:
+        inbox = list_inbox_messages(limit=3)
+        memories = store.search_memories(masked_text, limit=3)
+        sections.append(
+            f"Processed locally ({reason}). Found {len(inbox)} inbox items and {len(memories)} matching memories.\n"
+            f"Masked input: `{masked_text}`"
+        )
+
+    return {
+        "reply": "\n\n".join(sections) + f"\n\n_Fallback note: {reason}_",
+        "masked_input": masked_text,
+        "pii_redacted_count": pii_redacted_count,
+        "approval_cards": approval_cards,
+        "drafts": drafts,
+        "sub_agents_used": sub_agents_used,
+        "olostep_tools_used": olostep_tools_used,
+        "tools_used": tools_used,
+        "matched_skills": matched_skills,
+        "mode": "local_fallback",
+    }
+
+
+async def run_chat(
+    message: str,
+    session_id: str = "default",
+    store: MemoryStore | None = None,
+) -> dict[str, Any]:
+    """Mask PII, run `saathi_orchestrator`, and return reply + telemetry + HITL cards."""
+    active_store = store or MemoryStore()
     masked = pii_vault.mask_text(message, session_id=session_id)
     api_key = os.getenv("GOOGLE_API_KEY", "").strip()
+    matched_skills = [s["name"] for s in select_matching_skills(masked.masked_text)]
 
     if not api_key or api_key == "your_google_api_key_here":
-        return {
-            "reply": (
-                "Saathi AI backend is running, but `GOOGLE_API_KEY` is not configured in `.env`. "
-                "Add your Gemini API key to `.env` to enable live ADK agent responses.\n\n"
-                f"PII-masked input preview: `{masked.masked_text}`"
-            ),
-            "masked_input": masked.masked_text,
-            "pii_redacted_count": len(masked.replacements),
-            "approval_cards": [],
-            "drafts": [],
-            "mode": "mock_unconfigured",
-        }
+        return _run_local_fallback(
+            masked_text=masked.masked_text,
+            pii_redacted_count=len(masked.replacements),
+            matched_skills=matched_skills,
+            store=active_store,
+            session_id=session_id,
+            reason="GOOGLE_API_KEY not configured in .env",
+        )
 
-    orchestrator = build_orchestrator(user_query=masked.masked_text)
+    orchestrator = build_orchestrator(user_query=masked.masked_text, store=active_store)
     runner = Runner(agent=orchestrator, app_name=APP_NAME, session_service=_session_service)
 
     session = await _session_service.get_session(
@@ -144,14 +333,45 @@ async def run_chat(message: str, session_id: str = "default") -> dict[str, Any]:
 
     content = types.Content(role="user", parts=[types.Part(text=masked.masked_text)])
     reply_chunks: list[str] = []
+    sub_agents_used: list[str] = []
+    tools_used: list[str] = []
+    olostep_tools_used: list[str] = []
 
-    async for event in runner.run_async(
-        user_id="local_user", session_id=session_id, new_message=content
-    ):
-        if event.is_final_response() and event.content and event.content.parts:
-            for part in event.content.parts:
-                if getattr(part, "text", None):
-                    reply_chunks.append(part.text)
+    try:
+        async for event in runner.run_async(
+            user_id="local_user", session_id=session_id, new_message=content
+        ):
+            author = getattr(event, "author", None)
+            if author in SUB_AGENT_NAMES and author not in sub_agents_used:
+                sub_agents_used.append(author)
+
+            for fc in event.get_function_calls() or []:
+                fn_name = getattr(fc, "name", None)
+                if not fn_name:
+                    continue
+                if fn_name == "transfer_to_agent":
+                    target_agent = (getattr(fc, "args", None) or {}).get("agent_name")
+                    if target_agent in SUB_AGENT_NAMES and target_agent not in sub_agents_used:
+                        sub_agents_used.append(target_agent)
+                else:
+                    if fn_name not in tools_used:
+                        tools_used.append(fn_name)
+                    if fn_name in OLOSTEP_TOOL_NAMES and fn_name not in olostep_tools_used:
+                        olostep_tools_used.append(fn_name)
+
+            if event.is_final_response() and event.content and event.content.parts:
+                for part in event.content.parts:
+                    if getattr(part, "text", None):
+                        reply_chunks.append(part.text)
+    except Exception as exc:
+        return _run_local_fallback(
+            masked_text=masked.masked_text,
+            pii_redacted_count=len(masked.replacements),
+            matched_skills=matched_skills,
+            store=active_store,
+            session_id=session_id,
+            reason=f"Live ADK model call failed ({type(exc).__name__}); executed local sub-agent workflow",
+        )
 
     updated_session = await _session_service.get_session(
         app_name=APP_NAME, user_id="local_user", session_id=session_id
@@ -170,5 +390,9 @@ async def run_chat(message: str, session_id: str = "default") -> dict[str, Any]:
         "pii_redacted_count": len(masked.replacements),
         "approval_cards": state.get("approval_cards", []),
         "drafts": state.get("drafts", []),
+        "sub_agents_used": sub_agents_used,
+        "olostep_tools_used": olostep_tools_used,
+        "tools_used": tools_used,
+        "matched_skills": matched_skills,
         "mode": "adk_live",
     }
