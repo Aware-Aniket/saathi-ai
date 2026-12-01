@@ -1,0 +1,111 @@
+"""FastAPI entrypoint for Saathi AI."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from backend.agents.orchestrator import run_chat
+from backend.guardrails.approval_queue import ApprovalQueue
+from backend.memory.store import MemoryStore, list_skills, load_user_profile
+from backend.tools.bill_tool import list_upcoming_bills
+from backend.tools.calendar_tool import list_calendar_events
+from backend.tools.inbox_tool import list_inbox_messages
+
+load_dotenv()
+
+app = FastAPI(
+    title="Saathi AI API",
+    description="Personal Staff for Everyone (Problem Statement A3)",
+    version="0.1.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+memory_store = MemoryStore()
+approval_queue = ApprovalQueue()
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1)
+    session_id: str = Field(default="default")
+
+
+class MemoryCreateRequest(BaseModel):
+    content: str = Field(..., min_length=1)
+    category: str = Field(default="general")
+
+
+class ApprovalResolveRequest(BaseModel):
+    approve: bool
+
+
+@app.get("/api/health")
+def health_check() -> dict[str, Any]:
+    google_configured = bool(os.getenv("GOOGLE_API_KEY", "").strip()) and (
+        os.getenv("GOOGLE_API_KEY", "").strip() != "your_google_api_key_here"
+    )
+    olostep_configured = bool(os.getenv("OLOSTEP_API_KEY", "").strip()) and (
+        os.getenv("OLOSTEP_API_KEY", "").strip() != "your_olostep_api_key_here"
+    )
+    return {
+        "status": "ok",
+        "service": "saathi-ai",
+        "google_adk_configured": google_configured,
+        "olostep_configured": olostep_configured,
+    }
+
+
+@app.post("/api/chat")
+async def chat_endpoint(req: ChatRequest) -> dict[str, Any]:
+    return await run_chat(message=req.message, session_id=req.session_id)
+
+
+@app.get("/api/memory")
+def get_memories(q: str = "", limit: int = 20) -> dict[str, Any]:
+    items = memory_store.search_memories(q, limit=limit) if q else memory_store.list_memories(limit=limit)
+    return {"items": items, "user_profile": load_user_profile()}
+
+
+@app.post("/api/memory")
+def create_memory(req: MemoryCreateRequest) -> dict[str, Any]:
+    return memory_store.add_memory(content=req.content, category=req.category, source="user")
+
+
+@app.get("/api/skills")
+def get_skills() -> dict[str, Any]:
+    return {"skills": list_skills()}
+
+
+@app.get("/api/approvals")
+def get_approvals(status: str | None = None) -> dict[str, Any]:
+    return {"items": approval_queue.list_items(status=status)}
+
+
+@app.post("/api/approvals/{item_id}/resolve")
+def resolve_approval(item_id: str, req: ApprovalResolveRequest) -> dict[str, Any]:
+    item = approval_queue.resolve(item_id=item_id, approve=req.approve)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"Approval item '{item_id}' not found")
+    return item
+
+
+@app.get("/api/workspace")
+def get_workspace_overview() -> dict[str, Any]:
+    return {
+        "inbox": list_inbox_messages(),
+        "calendar": list_calendar_events(),
+        "bills": list_upcoming_bills(),
+        "pending_approvals": len(approval_queue.list_items(status="pending")),
+    }

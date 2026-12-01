@@ -1,0 +1,6 @@
+google-adk
+fastapi
+uvicorn[standard]
+olostep
+python-dotenv
+pydantic
