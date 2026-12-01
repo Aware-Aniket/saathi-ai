@@ -12,7 +12,7 @@ from backend.memory.store import MemoryStore
 from backend.tools.bill_tool import list_upcoming_bills
 from backend.tools.calendar_tool import check_calendar_conflicts, list_calendar_events
 from backend.tools.inbox_tool import list_inbox_messages
-from backend.tools.olostep_tool import scrape_url, web_answer
+from backend.tools.olostep_tool import research_errand_answer, scrape_policy_or_portal
 
 DEFAULT_MODEL = "gemini-2.5-flash"
 
@@ -275,22 +275,23 @@ def build_ephemeral_subagents(store: MemoryStore | None = None) -> list[Agent]:
     # 3. web_research_agent (Tier 0 External Research with PII Masking)
     # ------------------------------------------------------------------
     def research_web_policy(question: str, tool_context: Context | None = None) -> dict[str, Any]:
-        """Tier 0: Answer external policy/support questions with mandatory PII masking."""
+        """Tier 0: Answer external policy/refund/appointment questions via Olostep with PII masking."""
         session_id = _session_id_from_ctx(tool_context)
-        return web_answer(question=question, session_id=session_id)
+        return research_errand_answer(task_query=question, session_id=session_id)
 
     def scrape_support_page(url: str, tool_context: Context | None = None) -> dict[str, Any]:
-        """Tier 0: Scrape a vendor support or policy URL with mandatory PII masking."""
+        """Tier 0: Scrape a vendor support or policy URL via Olostep (3600s cache, PII-masked)."""
         session_id = _session_id_from_ctx(tool_context)
-        return scrape_url(url=url, session_id=session_id)
+        return scrape_policy_or_portal(url=url, session_id=session_id)
 
     web_research_agent = Agent(
         name="web_research_agent",
         model=DEFAULT_MODEL,
         description="Handles external policy lookups, vendor support pages, and live web checks.",
         instruction=(
-            "You are `web_research_agent` (Tier 0). Use `research_web_policy` and `scrape_support_page` "
-            "to look up vendor policies and support details. All outbound queries are automatically PII-masked."
+            "You are `web_research_agent` (Tier 0). Use `research_web_policy` (`research_errand_answer`) "
+            "and `scrape_support_page` (`scrape_policy_or_portal`) to look up vendor policies, refund steps, "
+            "and appointment rules. All outbound queries are automatically PII-masked."
         ),
         tools=[research_web_policy, scrape_support_page],
     )

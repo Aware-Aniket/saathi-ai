@@ -22,7 +22,8 @@ from backend.tools.inbox_tool import list_sent_emails
 from backend.tools.olostep_tool import scrape_url, web_answer
 
 
-def test_pii_masking_vault_and_external_web_masking() -> None:
+def test_pii_masking_vault_and_external_web_masking(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OLOSTEP_API_KEY", "")
     vault = PIIMaskingVault()
     raw = (
         "Check refund for Order ORD-99218, phone +91 98765 43210, "

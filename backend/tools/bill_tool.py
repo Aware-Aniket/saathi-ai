@@ -44,6 +44,13 @@ def list_upcoming_bills() -> list[dict[str, Any]]:
     return _MOCK_BILLS
 
 
+def seed_demo_bills(bills: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Replace mock bills with deterministic demo scenario bills."""
+    _MOCK_BILLS.clear()
+    _MOCK_BILLS.extend(bills)
+    return list(_MOCK_BILLS)
+
+
 def queue_bill_payment(bill_id: str, vendor: str, amount: float, currency: str = "INR") -> dict[str, Any]:
     """Queue a bill payment in the HITL approval queue."""
     queue = ApprovalQueue()

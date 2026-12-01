@@ -21,6 +21,7 @@ from backend.memory import (
 )
 from backend.tools.bill_tool import list_upcoming_bills
 from backend.tools.calendar_tool import list_calendar_events
+from backend.tools.demo_seed import load_realistic_a3_demo_scenario
 from backend.tools.inbox_tool import list_inbox_messages
 
 load_dotenv()
@@ -153,3 +154,9 @@ def get_workspace_overview() -> dict[str, Any]:
         "bills": list_upcoming_bills(),
         "pending_approvals": len(memory_store.list_action_log(status="PENDING_APPROVAL")),
     }
+
+
+@app.post("/api/demo/seed")
+def seed_demo_scenario() -> dict[str, Any]:
+    """1-click seed for the Realistic A3 Demo Scenario (refund, utility bill, clinic appointment)."""
+    return load_realistic_a3_demo_scenario(memory_store)

@@ -43,6 +43,13 @@ def list_inbox_messages(limit: int = 10) -> list[dict[str, Any]]:
     return _MOCK_INBOX[:limit]
 
 
+def seed_demo_inbox(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Replace mock inbox messages with deterministic demo scenario messages."""
+    _MOCK_INBOX.clear()
+    _MOCK_INBOX.extend(messages)
+    return list(_MOCK_INBOX)
+
+
 def queue_email_reply(recipient: str, subject: str, body: str) -> dict[str, Any]:
     """Queue an email reply in the HITL approval queue instead of sending immediately."""
     queue = ApprovalQueue()

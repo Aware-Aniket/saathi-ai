@@ -56,6 +56,7 @@ export default function App() {
   ])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
+  const [seeding, setSeeding] = useState(false)
 
   const refreshDashboard = async () => {
     try {
@@ -117,6 +118,27 @@ export default function App() {
     await refreshDashboard()
   }
 
+  const handleLoadDemoScenario = async () => {
+    if (seeding) return
+    setSeeding(true)
+    try {
+      const res = await fetch('/api/demo/seed', { method: 'POST' })
+      if (res.ok) {
+        const data = await res.json()
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            text: `Loaded "${data.scenario}": ${data.inbox_count} inbox emails (delayed refund, BESCOM utility bill, clinic appointment request), ${data.calendar_count} calendar events, and ${data.bills_count} bills.`,
+          },
+        ])
+        await refreshDashboard()
+      }
+    } finally {
+      setSeeding(false)
+    }
+  }
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       {/* Top Navbar */}
@@ -132,6 +154,14 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-3 text-xs">
+          <button
+            type="button"
+            onClick={handleLoadDemoScenario}
+            disabled={seeding}
+            className="px-3 py-1.5 rounded-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-medium transition"
+          >
+            {seeding ? 'Loading Demo...' : 'Load Realistic A3 Demo Scenario'}
+          </button>
           <span
             className={`px-2.5 py-1 rounded-full border ${
               health?.status === 'ok'

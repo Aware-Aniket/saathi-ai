@@ -36,6 +36,13 @@ def list_calendar_events(limit: int = 10) -> list[dict[str, Any]]:
     return _MOCK_EVENTS[:limit]
 
 
+def seed_demo_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Replace mock calendar events with deterministic demo scenario events."""
+    _MOCK_EVENTS.clear()
+    _MOCK_EVENTS.extend(events)
+    return list(_MOCK_EVENTS)
+
+
 def check_calendar_conflicts(start: str, end: str) -> dict[str, Any]:
     """Check whether [start, end] overlaps any existing calendar event."""
     conflicts = [
