@@ -95,6 +95,7 @@ def test_sqlite_web_cache_ttl_expiration(tmp_path: Path) -> None:
 def test_composio_integration_status_and_connect_endpoints(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    composio_tools.clear_integrations_status_cache()
     monkeypatch.setenv("COMPOSIO_API_KEY", "fake-composio-key")
 
     mock_session = MagicMock()
@@ -137,6 +138,7 @@ def test_composio_integration_status_and_connect_endpoints(
 def test_composio_tiered_hitl_enforcement_and_live_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    composio_tools.clear_integrations_status_cache()
     store = MemoryStore(db_path=tmp_path / "composio_hitl.db")
     monkeypatch.setattr(main_module, "memory_store", store)
     monkeypatch.setenv("COMPOSIO_API_KEY", "fake-composio-key")

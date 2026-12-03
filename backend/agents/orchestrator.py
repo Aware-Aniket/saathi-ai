@@ -190,12 +190,12 @@ def _run_local_fallback(
             )
             approval_cards.append(card)
             sections.append(
-                "Audited upcoming bills:\n"
+                "I reviewed your upcoming bills:\n"
                 + "\n".join(bill_lines)
-                + f"\n\nQueued Tier 2 approval card #{card['action_id']} for **{target['vendor']}** (`PENDING_APPROVAL`)."
+                + f"\n\nI've prepared the {target['vendor']} payment in Needs Your Sign-Off so nothing goes out until you approve."
             )
         else:
-            sections.append("No upcoming bills found.")
+            sections.append("I checked your bills and didn't find any unpaid invoices right now.")
 
     elif "refund" in lower or "chase" in lower:
         sub_agents_used.extend(["web_research_agent", "errand_finance_agent", "inbox_calendar_agent"])
@@ -260,9 +260,9 @@ def _run_local_fallback(
                 "cached": web_res.get("cached", False),
             }
         sections.append(
-            f"1. Checked inbox ({inbox_res.get('source')}) and researched policy via Olostep (`{web_res.get('status')}`, cached=`{web_res.get('cached', False)}`).\n"
-            f"2. Saved Tier 1 refund claim draft #{draft['id']} and Gmail draft #{gmail_draft['id']} (`DRAFTED`).\n"
-            f"3. Queued Tier 2 `send_gmail_message` #{card['action_id']} (`PENDING_APPROVAL`) with PII masked."
+            "I checked your inbox and looked up Horizon Air's delayed flight refund rules "
+            "(keeping your order ID and phone number masked during the web search).\n\n"
+            "I saved a refund claim draft and prepared an escalation email for your sign-off on the right."
         )
 
     elif "calendar" in lower or "conflict" in lower or "clinic" in lower:
@@ -311,11 +311,15 @@ def _run_local_fallback(
                 "3. Queue Tier 2 `create_calendar_event` and `send_gmail_message` (`PENDING_APPROVAL`) for HITL approval."
             ),
         )
+        conflict_note = (
+            "11:00 AM conflicts with an existing meeting, while 5:30 PM is open"
+            if not slot_11.get("is_free") and slot_1730.get("is_free")
+            else "I checked both candidate slots for Dec 3 and selected the 5:30 PM opening"
+        )
         sections.append(
-            f"Checked 2026-12-03 slots ({slot_11.get('source')}): 11:00 IST free=`{slot_11.get('is_free')}`, "
-            f"17:30 IST free=`{slot_1730.get('is_free')}`.\n"
-            f"Queued Tier 2 calendar event #{cal_card['action_id']} and confirmation email #{email_card['action_id']} (`PENDING_APPROVAL`), "
-            f"and auto-learned skill `{learned['skill_name']}`."
+            f"I checked your calendar for Dec 3—{conflict_note}.\n\n"
+            "I've prepared a calendar invite for 5:30 PM – 6:15 PM and a confirmation email to Dr. Rao's clinic "
+            f"for your sign-off on the right, and saved this workflow as a new routine ({learned['skill_name']})."
         )
     else:
         inbox_res = fetch_recent_emails(max_results=5, mode=mode, session_id=session_id)
@@ -323,15 +327,23 @@ def _run_local_fallback(
         memories = store.search_memories(masked_text, limit=3)
         sub_agents_used.append("inbox_calendar_agent")
         tools_used.extend(["fetch_recent_emails", "list_upcoming_events"])
-        sections.append(
-            f"Operating in `{mode}` mode ({reason}). Checked {len(inbox_res.get('emails', []))} emails "
-            f"({inbox_res.get('source')}), {len(cal_res.get('events', []))} calendar events "
-            f"({cal_res.get('source')}), and {len(memories)} matching memories.\n"
-            f"Masked input: `{masked_text}`"
-        )
+        if mode == "live" and (
+            inbox_res.get("status") == "not_connected" or cal_res.get("status") == "not_connected"
+        ):
+            sections.append(
+                "You're in Live Apps mode, and Gmail or Calendar isn't connected yet. "
+                "Use Connect Gmail or Connect Calendar in the top bar to link your account, or switch to Sample Mode to try SAATHI right away."
+            )
+        else:
+            sections.append(
+                f"I checked your inbox ({len(inbox_res.get('emails', []))} emails), "
+                f"calendar ({len(cal_res.get('events', []))} upcoming events), "
+                f"and personal notes ({len(memories)} matches). Tell me which errand you'd like me to handle next."
+            )
 
     return {
-        "reply": "\n\n".join(sections) + f"\n\n_Mode: {mode} · {reason}_",
+        "reply": "\n\n".join(sections),
+        "status_notice": reason,
         "masked_input": masked_text,
         "pii_redacted_count": pii_redacted_count,
         "approval_cards": approval_cards,

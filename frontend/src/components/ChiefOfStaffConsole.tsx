@@ -1,51 +1,104 @@
-import React, { useState } from 'react'
-import { ArrowUp, ChevronDown, ChevronRight, PanelRightOpen, Play } from 'lucide-react'
-import { ChatMessage } from '../types'
+import React, { useEffect, useState } from 'react'
+import { AnimatePresence, motion } from 'framer-motion'
+import { ArrowUp, ChevronDown, ChevronRight, Play } from 'lucide-react'
+import { AppMode, ChatMessage } from '../types'
 
 interface ChiefOfStaffConsoleProps {
   messages: ChatMessage[]
   input: string
   sending: boolean
+  pendingPromptText: string
+  appMode: AppMode
+  gmailConnected: boolean
+  calendarConnected: boolean
   runningWalkthrough: boolean
-  drawerOpen: boolean
   inputRef: React.RefObject<HTMLInputElement | null>
   onInputChange: (value: string) => void
   onSubmitPrompt: (prompt: string) => void
+  onConnectApp: (app: 'gmail' | 'googlecalendar') => void
+  onSwitchToSampleMode: () => void
   onRunWalkthrough: () => void
-  onToggleDrawer: () => void
 }
 
-const ERRAND_CHIPS: Array<{ label: string; prompt: string }> = [
+const ERRAND_PILLS: Array<{ label: string; prompt: string }> = [
   {
-    label: 'Chase delayed refund',
+    label: 'Get my delayed flight refund',
     prompt:
-      'Check my inbox and memory for delayed order/flight refunds (Order ORD-A3-7741, callback +91 98765 43210), look up Horizon Air refund policy via Olostep, draft a refund claim (Tier 1), and queue an escalation email for approval (Tier 2).',
+      'Check my inbox and memory for delayed order/flight refunds (Order ORD-A3-7741, callback +91 98765 43210), look up Horizon Air refund policy via Olostep, draft a refund claim, and queue an escalation email for my approval.',
   },
   {
-    label: 'Audit upcoming bills',
+    label: 'Check & pay upcoming bills',
     prompt:
-      'Audit my upcoming bills and queue a Tier 2 bill payment approval request for the BESCOM Electricity bill.',
+      'Audit my upcoming bills and queue a bill payment approval request for the BESCOM Electricity bill.',
   },
   {
-    label: 'Resolve clinic conflict',
+    label: 'Fix my clinic appointment conflict',
     prompt:
-      'Check my inbox for the clinic appointment request, check calendar conflicts on 2026-12-03, draft a calendar hold (Tier 1) for the conflict-free slot, and queue a confirmation email (Tier 2).',
+      'Check my inbox for the clinic appointment request, check calendar conflicts on 2026-12-03, and prepare a conflict-free calendar invite and confirmation email for my approval.',
   },
 ]
+
+function getThinkingSteps(promptText: string): string[] {
+  const lower = promptText.toLowerCase()
+  if (lower.includes('refund') || lower.includes('flight')) {
+    return [
+      'Checking your inbox...',
+      'Looking up Horizon Air refund rules via Olostep...',
+      'Drafting your claim for approval...',
+    ]
+  }
+  if (lower.includes('bill') || lower.includes('bescom')) {
+    return [
+      'Checking your upcoming bills...',
+      'Reviewing due dates and amounts...',
+      'Preparing your payment card for sign-off...',
+    ]
+  }
+  if (lower.includes('clinic') || lower.includes('conflict') || lower.includes('calendar')) {
+    return [
+      'Reading your clinic request...',
+      'Scanning your calendar for open slots...',
+      'Preparing your invite and reply for sign-off...',
+    ]
+  }
+  return [
+    'Reading your request...',
+    'Checking your inbox, calendar, and notes...',
+    'Preparing your next steps...',
+  ]
+}
 
 export function ChiefOfStaffConsole({
   messages,
   input,
   sending,
+  pendingPromptText,
+  appMode,
+  gmailConnected,
+  calendarConnected,
   runningWalkthrough,
-  drawerOpen,
   inputRef,
   onInputChange,
   onSubmitPrompt,
+  onConnectApp,
+  onSwitchToSampleMode,
   onRunWalkthrough,
-  onToggleDrawer,
 }: ChiefOfStaffConsoleProps) {
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({})
+  const [stepIdx, setStepIdx] = useState(0)
+
+  const thinkingSteps = getThinkingSteps(pendingPromptText)
+
+  useEffect(() => {
+    if (!sending) {
+      setStepIdx(0)
+      return
+    }
+    const timer = window.setInterval(() => {
+      setStepIdx((prev) => (prev + 1) % thinkingSteps.length)
+    }, 1100)
+    return () => window.clearInterval(timer)
+  }, [sending, thinkingSteps.length])
 
   const toggleTrace = (id: string) => {
     setExpandedTraces((prev) => ({ ...prev, [id]: !prev[id] }))
@@ -57,191 +110,248 @@ export function ChiefOfStaffConsole({
     onSubmitPrompt(input)
   }
 
+  const showLiveConnectBanner =
+    appMode === 'live' && (!gmailConnected || !calendarConnected)
+
   return (
-    <section className="bg-[#FFFFFF] border border-[#E6E4DD] rounded-lg flex flex-col min-h-[640px] lg:h-[calc(100vh-112px)] shadow-[0_1px_2px_rgba(24,24,27,0.04)]">
-      {/* Console Header */}
-      <div className="px-5 py-3 border-b border-[#E6E4DD] flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <h2 className="text-[13px] font-semibold tracking-tight text-[#18181B]">
-            Chief of Staff Console
+    <section className="bg-[#FFFFFF] border border-[#E6E4DD] rounded-xl flex flex-col min-h-[600px] lg:h-[calc(100vh-116px)] shadow-[0_1px_2px_rgba(24,24,27,0.03)]">
+      {/* Calm Header */}
+      <div className="px-5 py-3.5 border-b border-[#E6E4DD] flex items-center justify-between gap-2">
+        <div>
+          <h2 className="text-[14px] font-semibold tracking-tight text-[#18181B]">
+            Conversation
           </h2>
-          <span className="font-mono text-[11px] text-[#6B6B66]">saathi_orchestrator</span>
+          <p className="text-[11px] text-[#6B6B66]">
+            Tell SAATHI what you need handled—nothing sends or pays without your OK.
+          </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={runningWalkthrough || sending}
-            onClick={onRunWalkthrough}
-            className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded border border-[#14532D]/30 bg-[#14532D]/5 text-[#14532D] hover:bg-[#14532D]/10 disabled:opacity-50 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14532D]"
-          >
-            <Play className="w-3 h-3" />
-            {runningWalkthrough ? 'Running Walkthrough...' : '1-Click Demo Walkthrough'}
-          </button>
-
-          {!drawerOpen && (
-            <button
-              type="button"
-              onClick={onToggleDrawer}
-              title="Open Life Context Drawer"
-              className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded border border-[#E6E4DD] text-[#6B6B66] hover:text-[#18181B] hover:bg-[#FAF9F6] transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14532D]"
-            >
-              <PanelRightOpen className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Context</span>
-            </button>
-          )}
-        </div>
+        <button
+          type="button"
+          disabled={runningWalkthrough || sending}
+          onClick={onRunWalkthrough}
+          className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1.5 rounded-md border border-[#14532D]/25 bg-[#14532D]/5 text-[#14532D] hover:bg-[#14532D]/10 disabled:opacity-50 transition shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14532D]"
+        >
+          <Play className="w-3 h-3" />
+          {runningWalkthrough ? 'Running Demo...' : 'Try 1-Click Demo'}
+        </button>
       </div>
 
-      {/* Document-Style Memo Stream */}
-      <div className="flex-1 overflow-y-auto px-5 py-4 divide-y divide-[#F0EFE9]">
-        {messages.map((msg) => {
-          const isAssistant = msg.role === 'assistant'
-          const hasTrace =
-            isAssistant &&
-            ((msg.subAgents && msg.subAgents.length > 0) ||
-              (msg.olostepTools && msg.olostepTools.length > 0) ||
-              (msg.matchedSkills && msg.matchedSkills.length > 0) ||
-              Boolean(msg.olostepOutput) ||
-              (msg.piiRedactedCount ?? 0) > 0)
-          const traceOpen = expandedTraces[msg.id] ?? true
-
-          return (
-            <article
-              key={msg.id}
-              className={`py-3.5 first:pt-0 last:pb-0 pl-3.5 border-l-2 ${
-                isAssistant ? 'border-[#14532D]' : 'border-[#D6D3CB]'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2 mb-1.5">
-                <span
-                  className={`text-[11px] font-semibold uppercase tracking-wider ${
-                    isAssistant ? 'text-[#14532D]' : 'text-[#6B6B66]'
-                  }`}
-                >
-                  {isAssistant ? 'Saathi · Chief of Staff' : 'Principal · Directive'}
-                </span>
-                <span className="font-mono text-[11px] text-[#6B6B66] tabular-nums">
-                  {msg.timestamp}
-                </span>
-              </div>
-
-              <div className="text-[13.5px] leading-relaxed text-[#18181B] whitespace-pre-wrap">
-                {msg.text}
-              </div>
-
-              {/* Inline Execution Trace Accordion */}
-              {hasTrace && (
-                <div className="mt-2.5 border border-[#E6E4DD] rounded bg-[#FAF9F6]">
+      {/* Friendly Welcome Banner when Live Apps isn't connected */}
+      <AnimatePresence>
+        {showLiveConnectBanner && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            className="border-b border-[#FDE68A] bg-[#FEF3C7]/45 px-5 py-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <p className="text-[12px] text-[#18181B] leading-snug">
+                Connect Gmail &amp; Calendar to let SAATHI handle your real inbox, or try Sample Mode in one click.
+              </p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {!gmailConnected && (
                   <button
                     type="button"
-                    onClick={() => toggleTrace(msg.id)}
-                    aria-expanded={traceOpen}
-                    className="w-full px-3 py-1.5 flex items-center justify-between text-[11px] font-medium text-[#6B6B66] hover:text-[#18181B] transition focus-visible:outline-2 focus-visible:outline-[#14532D]"
+                    onClick={() => onConnectApp('gmail')}
+                    className="px-2.5 py-1 rounded-md bg-[#FFFFFF] border border-[#E6E4DD] hover:border-[#14532D] text-[11px] font-medium text-[#18181B] transition"
                   >
-                    <span className="flex items-center gap-1.5">
+                    Connect Gmail
+                  </button>
+                )}
+                {!calendarConnected && (
+                  <button
+                    type="button"
+                    onClick={() => onConnectApp('googlecalendar')}
+                    className="px-2.5 py-1 rounded-md bg-[#FFFFFF] border border-[#E6E4DD] hover:border-[#14532D] text-[11px] font-medium text-[#18181B] transition"
+                  >
+                    Connect Calendar
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onSwitchToSampleMode}
+                  className="px-2.5 py-1 rounded-md bg-[#14532D] hover:bg-[#166534] text-[#FFFFFF] text-[11px] font-medium transition"
+                >
+                  Try Sample Mode
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Plain-English Memo Stream */}
+      <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+        <AnimatePresence initial={false}>
+          {messages.map((msg) => {
+            const isAssistant = msg.role === 'assistant'
+            const hasTrace =
+              isAssistant &&
+              ((msg.subAgents && msg.subAgents.length > 0) ||
+                (msg.olostepTools && msg.olostepTools.length > 0) ||
+                Boolean(msg.olostepOutput) ||
+                (msg.piiRedactedCount ?? 0) > 0)
+            const traceOpen = expandedTraces[msg.id] ?? false
+
+            return (
+              <motion.article
+                key={msg.id}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22, ease: 'easeOut' }}
+                className={`pl-3.5 border-l-2 ${
+                  isAssistant ? 'border-[#14532D]' : 'border-[#D6D3CB]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      isAssistant ? 'text-[#14532D]' : 'text-[#6B6B66]'
+                    }`}
+                  >
+                    {isAssistant ? 'SAATHI' : 'You'}
+                  </span>
+                  <span className="font-mono text-[10px] text-[#6B6B66] tabular-nums">
+                    {msg.timestamp}
+                  </span>
+                </div>
+
+                <div className="text-[14px] leading-relaxed text-[#18181B] whitespace-pre-wrap">
+                  {msg.text}
+                </div>
+
+                {/* Subtle Collapsible Execution Trace for Judges / Power Users */}
+                {hasTrace && (
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleTrace(msg.id)}
+                      aria-expanded={traceOpen}
+                      className="inline-flex items-center gap-1 text-[11px] text-[#6B6B66] hover:text-[#18181B] transition focus-visible:outline-2 focus-visible:outline-[#14532D]"
+                    >
                       {traceOpen ? (
-                        <ChevronDown className="w-3.5 h-3.5" />
+                        <ChevronDown className="w-3 h-3" />
                       ) : (
-                        <ChevronRight className="w-3.5 h-3.5" />
+                        <ChevronRight className="w-3 h-3" />
                       )}
-                      <span>Execution Trace</span>
-                      {msg.subAgents && msg.subAgents.length > 0 && (
-                        <span className="font-mono text-[#18181B]">
-                          · {msg.subAgents.join(', ')}
+                      <span>How SAATHI handled this</span>
+                      {(msg.piiRedactedCount ?? 0) > 0 && (
+                        <span className="text-[#14532D] font-medium ml-1">
+                          · Privacy protected
                         </span>
                       )}
-                    </span>
-                    <span className="font-mono tabular-nums text-[10px]">
-                      {msg.olostepTools && msg.olostepTools.length > 0
-                        ? 'Olostep: Invoked'
-                        : 'Olostep: Not Invoked'}
-                    </span>
-                  </button>
+                    </button>
 
-                  {traceOpen && (
-                    <div className="px-3 pb-2.5 pt-1 border-t border-[#E6E4DD] space-y-2 text-[12px]">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <div>
-                          <span className="text-[10px] uppercase tracking-wider text-[#6B6B66] block">
-                            Ephemeral Sub-Agents
-                          </span>
-                          <span className="font-mono text-[11px] text-[#18181B]">
-                            {msg.subAgents && msg.subAgents.length > 0
-                              ? msg.subAgents.join(', ')
-                              : 'saathi_orchestrator (direct)'}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-[10px] uppercase tracking-wider text-[#6B6B66] block">
-                            Olostep Live Web Lookup
-                          </span>
-                          <span className="font-mono text-[11px] text-[#18181B]">
-                            {msg.olostepTools && msg.olostepTools.length > 0
-                              ? `Yes (${msg.olostepTools.join(', ')})`
-                              : 'No'}
-                          </span>
-                        </div>
-                      </div>
+                    <AnimatePresence>
+                      {traceOpen && (
+                        <motion.div
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={{ opacity: 0, height: 0 }}
+                          className="overflow-hidden"
+                        >
+                          <div className="mt-1.5 rounded-md border border-[#E6E4DD] bg-[#FAF9F6] p-3 space-y-2 text-[12px]">
+                            <div className="flex flex-wrap gap-2 text-[11px]">
+                              {msg.subAgents?.map((agent) => (
+                                <span
+                                  key={agent}
+                                  className="font-mono px-2 py-0.5 rounded bg-[#FFFFFF] border border-[#E6E4DD] text-[#18181B]"
+                                >
+                                  {agent}
+                                </span>
+                              ))}
+                              {msg.olostepTools?.map((tool) => (
+                                <span
+                                  key={tool}
+                                  className="font-mono px-2 py-0.5 rounded bg-[#ECFDF5] border border-[#BBF7D0] text-[#14532D]"
+                                >
+                                  Olostep: {tool}
+                                </span>
+                              ))}
+                              {(msg.piiRedactedCount ?? 0) > 0 && (
+                                <span className="font-mono px-2 py-0.5 rounded bg-[#FEF3C7] border border-[#FDE68A] text-[#B45309] tabular-nums">
+                                  {msg.piiRedactedCount} private fields masked
+                                </span>
+                              )}
+                            </div>
 
-                      {((msg.matchedSkills && msg.matchedSkills.length > 0) ||
-                        (msg.piiRedactedCount ?? 0) > 0) && (
-                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                          {msg.matchedSkills?.map((skill) => (
-                            <span
-                              key={skill}
-                              className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#FFFFFF] border border-[#E6E4DD] text-[#18181B]"
-                            >
-                              skill:{skill}
-                            </span>
-                          ))}
-                          {(msg.piiRedactedCount ?? 0) > 0 && (
-                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#FEF3C7] border border-[#FDE68A] text-[#B45309] tabular-nums">
-                              pii_masked:{msg.piiRedactedCount}
-                            </span>
-                          )}
-                        </div>
-                      )}
-
-                      {msg.olostepOutput && (
-                        <div className="rounded border border-[#E6E4DD] bg-[#FFFFFF] p-2.5 space-y-1">
-                          <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[#6B6B66]">
-                            <span>OLOSTEP RESULT ({msg.olostepOutput.status})</span>
-                            {msg.olostepOutput.masked_query && (
-                              <span className="truncate max-w-[240px]">
-                                query: {msg.olostepOutput.masked_query}
-                              </span>
+                            {msg.olostepOutput?.answer && (
+                              <div className="rounded border border-[#E6E4DD] bg-[#FFFFFF] p-2.5 space-y-1">
+                                <div className="flex items-center justify-between text-[10px] font-mono text-[#6B6B66]">
+                                  <span>
+                                    WEB LOOKUP ({msg.olostepOutput.cached ? 'CACHED' : 'LIVE'})
+                                  </span>
+                                  {msg.olostepOutput.masked_query && (
+                                    <span className="truncate max-w-[220px]">
+                                      {msg.olostepOutput.masked_query}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[12px] text-[#18181B] leading-snug">
+                                  {msg.olostepOutput.answer}
+                                </p>
+                              </div>
                             )}
                           </div>
-                          {msg.olostepOutput.answer && (
-                            <p className="text-[12px] text-[#18181B] leading-snug">
-                              {msg.olostepOutput.answer}
-                            </p>
-                          )}
-                        </div>
+                        </motion.div>
                       )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </article>
-          )
-        })}
+                    </AnimatePresence>
+                  </div>
+                )}
+              </motion.article>
+            )
+          })}
+        </AnimatePresence>
+
+        {/* Animated Live Thinking Steps */}
+        <AnimatePresence>
+          {sending && (
+            <motion.div
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              className="pl-3.5 border-l-2 border-[#14532D]/40 py-1"
+            >
+              <div className="inline-flex items-center gap-2.5 px-3 py-2 rounded-lg border border-[#E6E4DD] bg-[#FAF9F6]">
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#14532D] opacity-60" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-[#14532D]" />
+                </span>
+                <AnimatePresence mode="wait">
+                  <motion.span
+                    key={thinkingSteps[stepIdx]}
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.18 }}
+                    className="text-[12.5px] font-medium text-[#18181B]"
+                  >
+                    {thinkingSteps[stepIdx]}
+                  </motion.span>
+                </AnimatePresence>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
-      {/* Errand Chips + Composer */}
-      <div className="p-4 border-t border-[#E6E4DD] bg-[#FAF9F6]/60 space-y-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {ERRAND_CHIPS.map((chip) => (
-            <button
-              key={chip.label}
+      {/* Friendly Prompt Pills + Input */}
+      <div className="p-4 border-t border-[#E6E4DD] bg-[#FAF9F6]/70 space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {ERRAND_PILLS.map((pill) => (
+            <motion.button
+              key={pill.label}
               type="button"
               disabled={sending}
-              onClick={() => onSubmitPrompt(chip.prompt)}
-              className="text-[12px] font-medium px-2.5 py-1 rounded-md bg-[#FFFFFF] border border-[#E6E4DD] text-[#18181B] hover:border-[#14532D] hover:text-[#14532D] disabled:opacity-50 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14532D]"
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.98 }}
+              onClick={() => onSubmitPrompt(pill.prompt)}
+              className="text-[12px] font-medium px-3 py-1.5 rounded-full bg-[#FFFFFF] border border-[#E6E4DD] text-[#18181B] hover:border-[#14532D] hover:text-[#14532D] disabled:opacity-50 transition-colors shadow-[0_1px_2px_rgba(24,24,27,0.03)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14532D]"
             >
-              {chip.label}
-            </button>
+              {pill.label}
+            </motion.button>
           ))}
         </div>
 
@@ -251,16 +361,16 @@ export function ChiefOfStaffConsole({
             type="text"
             value={input}
             onChange={(e) => onInputChange(e.target.value)}
-            placeholder="Issue an errand directive (e.g., check refunds, audit bills, schedule clinic)..."
-            className="flex-1 bg-[#FFFFFF] border border-[#E6E4DD] rounded-md px-3 py-2 text-[13px] text-[#18181B] placeholder:text-[#6B6B66] focus:outline-none focus:border-[#14532D] focus:ring-2 focus:ring-[#14532D]/15 transition"
+            placeholder="Ask SAATHI to chase a refund, check bills, or schedule something..."
+            className="flex-1 bg-[#FFFFFF] border border-[#E6E4DD] rounded-lg px-3.5 py-2.5 text-[13.5px] text-[#18181B] placeholder:text-[#6B6B66] focus:outline-none focus:border-[#14532D] focus:ring-2 focus:ring-[#14532D]/15 transition"
           />
           <button
             type="submit"
             disabled={sending || !input.trim()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#14532D] hover:bg-[#166534] disabled:opacity-45 text-[#FFFFFF] text-[13px] font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14532D]"
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#14532D] hover:bg-[#166534] disabled:opacity-45 text-[#FFFFFF] text-[13px] font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14532D]"
           >
-            <ArrowUp className="w-3.5 h-3.5" />
-            {sending ? 'Working' : 'Send'}
+            <ArrowUp className="w-4 h-4" />
+            {sending ? 'Working' : 'Ask'}
           </button>
         </form>
       </div>

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -20,6 +22,15 @@ from backend.tools.calendar_tool import (
 from backend.tools.inbox_tool import execute_send_email, list_inbox_messages
 
 SUPPORTED_TOOLKITS = ("gmail", "googlecalendar")
+_STATUS_CACHE_TTL = 30.0
+_STATUS_CACHE_LOCK = threading.Lock()
+_STATUS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def clear_integrations_status_cache() -> None:
+    """Clear the cached Composio integration status (primarily for tests)."""
+    with _STATUS_CACHE_LOCK:
+        _STATUS_CACHE.clear()
 
 
 def _get_composio_api_key() -> str:
@@ -64,7 +75,11 @@ def get_composio_adk_tools(
     return list(session.tools())
 
 
-def get_integrations_status(user_id: str | None = None) -> dict[str, Any]:
+def get_integrations_status(
+    user_id: str | None = None,
+    *,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
     """Inspect whether Gmail and Google Calendar are connected in Composio."""
     uid = _get_composio_user_id(user_id)
     api_key = _get_composio_api_key()
@@ -84,6 +99,12 @@ def get_integrations_status(user_id: str | None = None) -> dict[str, Any]:
             "apps": default_apps,
             "error": "COMPOSIO_API_KEY not configured",
         }
+
+    if not force_refresh:
+        with _STATUS_CACHE_LOCK:
+            cached = _STATUS_CACHE.get(uid)
+            if cached and (time.monotonic() - cached[0]) < _STATUS_CACHE_TTL:
+                return dict(cached[1])
 
     try:
         client = _get_composio_client()
@@ -116,7 +137,10 @@ def get_integrations_status(user_id: str | None = None) -> dict[str, Any]:
                 "account_id": active_account_by_toolkit.get(slug),
             }
 
-        return {"composio_configured": True, "user_id": uid, "apps": apps}
+        result = {"composio_configured": True, "user_id": uid, "apps": apps}
+        with _STATUS_CACHE_LOCK:
+            _STATUS_CACHE[uid] = (time.monotonic(), dict(result))
+        return result
     except Exception as exc:
         return {
             "composio_configured": True,
@@ -135,6 +159,8 @@ def initiate_app_connection(
     """Generate a Composio OAuth connection URL for Gmail or Google Calendar."""
     toolkit = normalize_app_name(app_name)
     uid = _get_composio_user_id(user_id)
+    with _STATUS_CACHE_LOCK:
+        _STATUS_CACHE.pop(uid, None)
     client = _get_composio_client()
     session = client.create(user_id=uid)
     conn_req = session.authorize(toolkit, callback_url=callback_url)

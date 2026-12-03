@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/types.ts","./src/components/approvaldesk.tsx","./src/components/braininspector.tsx","./src/components/chiefofstaffconsole.tsx","./src/components/contextdrawer.tsx","./src/components/markdowncard.tsx"],"version":"5.9.3"}
+{"root":["./src/app.tsx","./src/main.tsx","./src/types.ts","./src/components/approvaldesk.tsx","./src/components/chiefofstaffconsole.tsx","./src/components/markdowncard.tsx","./src/components/underthehooddrawer.tsx"],"version":"5.9.3"}

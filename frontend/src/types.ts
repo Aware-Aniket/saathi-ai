@@ -17,10 +17,12 @@ export interface ChatMessage {
     masked_query?: string
     answer?: string
     sources?: string[]
+    cached?: boolean
   } | null
   matchedSkills?: string[]
   piiRedactedCount?: number
   mode?: string
+  statusNotice?: string
 }
 
 export interface ActionLogItem {
@@ -64,6 +66,7 @@ export interface MemoryResponse {
 }
 
 export interface WorkspaceData {
+  mode?: string
   inbox: Array<{
     id: string
     sender: string
@@ -116,4 +119,4 @@ export interface IntegrationsStatusResponse {
   error?: string
 }
 
-export type InspectorTab = 'snapshot' | 'skills' | 'audit'
+export type HoodTab = 'profile' | 'skills' | 'audit' | 'context'
