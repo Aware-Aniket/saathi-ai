@@ -5,12 +5,37 @@ export type ActionStatus =
   | 'REJECTED'
   | 'EXECUTED'
 
+export interface AgentTiming {
+  agent: string
+  task: string
+  duration_ms: number
+  status: string
+  summary?: string
+}
+
+export interface GuardrailAlert {
+  code: string
+  severity: string
+  badge: string
+  reason: string
+}
+
+export interface SafetyLimits {
+  max_single_payment_inr: number
+  require_explicit_approval_for_external_emails: boolean
+  flag_unverified_senders: boolean
+  trusted_senders: string[]
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   timestamp: string
   text: string
   subAgents?: string[]
+  agentTimings?: AgentTiming[]
+  totalParallelMs?: number
+  parallelExecution?: boolean
   olostepTools?: string[]
   olostepOutput?: {
     status?: string
@@ -62,6 +87,7 @@ export interface MemoryResponse {
     summary: string
     raw_hash: string
     loaded_at: string
+    safety_limits?: SafetyLimits
   }
 }
 

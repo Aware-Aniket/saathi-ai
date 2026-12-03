@@ -206,6 +206,9 @@ export default function App() {
           timestamp: nowTimeLabel(),
           text: data.reply,
           subAgents: data.sub_agents_used || [],
+          agentTimings: data.agent_timings || [],
+          totalParallelMs: data.total_parallel_ms,
+          parallelExecution: Boolean(data.parallel_execution),
           olostepTools: data.olostep_tools_used || [],
           olostepOutput: data.olostep_output || null,
           matchedSkills: data.matched_skills || [],
@@ -245,7 +248,7 @@ export default function App() {
             id: `seed-${Date.now()}`,
             role: 'assistant',
             timestamp: nowTimeLabel(),
-            text: `Sample life loaded! I added ${data.inbox_count} inbox messages (a delayed Horizon Air flight refund, a BESCOM electricity bill, and Dr. Rao's clinic appointment request) plus matching calendar events.`,
+            text: `Sample life loaded! I added ${data.inbox_count} inbox messages (a delayed Horizon Air flight refund, a BESCOM bill, an unverified ₹18,500 Urgent Vendor Invoice, and Dr. Rao's clinic request) plus matching calendar events.`,
           },
         ])
         showToast('Sample Mode loaded with realistic inbox, bills, and calendar.')
@@ -309,6 +312,24 @@ export default function App() {
       await refreshAll()
     } finally {
       setBusyActionId(null)
+    }
+  }
+
+  const handleUpdateSafetyLimits = async (
+    maxPaymentInr: number,
+    requireEmailApproval: boolean,
+  ) => {
+    const res = await fetch('/api/guardrails/limits', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        max_single_payment_inr: maxPaymentInr,
+        require_explicit_approval_for_external_emails: requireEmailApproval,
+      }),
+    })
+    if (res.ok) {
+      showToast(`Safety cap updated to ₹${maxPaymentInr.toLocaleString('en-IN')}.`)
+      await refreshAll()
     }
   }
 
@@ -506,6 +527,7 @@ export default function App() {
         onTabChange={setHoodTab}
         onMemorySearchChange={setMemorySearch}
         onExecuteMemorySearch={(q) => refreshAll(q)}
+        onUpdateSafetyLimits={handleUpdateSafetyLimits}
       />
 
       {/* Green Confirmation Toast */}

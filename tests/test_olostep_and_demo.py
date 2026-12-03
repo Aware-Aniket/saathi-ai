@@ -117,11 +117,12 @@ def test_demo_seed_endpoint_populates_realistic_a3_scenario(
     assert res.status_code == 200
     data = res.json()
     assert data["status"] == "seeded"
-    assert data["inbox_count"] == 3
+    assert data["inbox_count"] == 4
     subjects = " ".join(m["subject"] for m in data["inbox"])
     assert "Refund" in subjects
     assert "Utility Bill" in subjects
     assert "Clinic Appointment" in subjects
+    assert "Urgent Vendor Invoice" in subjects
     assert data["memories_added"] == 3
 
     # Idempotent repeat seed does not duplicate memories
@@ -130,6 +131,6 @@ def test_demo_seed_endpoint_populates_realistic_a3_scenario(
     assert res2.json()["memories_added"] == 0
 
     ws = client.get("/api/workspace").json()
-    assert len(ws["inbox"]) == 3
+    assert len(ws["inbox"]) == 4
     assert len(ws["calendar"]) == 3
-    assert len(ws["bills"]) == 2
+    assert len(ws["bills"]) == 3

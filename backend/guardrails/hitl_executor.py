@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from backend.guardrails.pii_masker import pii_vault
+from backend.guardrails.policy_guardrail import evaluate_action_guardrails
 from backend.memory.store import ActionStatus, MemoryStore
 from backend.tools.bill_tool import (
     execute_confirm_booking,
@@ -43,10 +44,15 @@ def request_tier2_approval(
     payload: dict[str, Any],
     idempotency_key: str,
 ) -> dict[str, Any]:
-    """Tier 2: NEVER executes directly. Logs PENDING_APPROVAL and returns approval card."""
+    """Tier 2: NEVER executes directly. Evaluates guardrails, logs PENDING_APPROVAL, returns card."""
+    # Evaluate spending limits & sender/phishing anomalies BEFORE masking sender/vendor context
+    guardrail_alerts = evaluate_action_guardrails(action_type, {**payload, "title": title})
+
     masked_payload, _ = pii_vault.mask_payload(payload)
     stored_payload = dict(masked_payload) if isinstance(masked_payload, dict) else {"data": masked_payload}
     stored_payload.setdefault("title", title)
+    if guardrail_alerts:
+        stored_payload["guardrail_alerts"] = guardrail_alerts
 
     row = store.log_action(
         agent_name=agent_name,
@@ -67,6 +73,7 @@ def request_tier2_approval(
         "title": title,
         "status": row["status"],
         "payload": row["payload"],
+        "guardrail_alerts": guardrail_alerts,
         "created_at": row["timestamp"],
         "approve_endpoint": f"/api/actions/{row['id']}/approve",
         "reject_endpoint": f"/api/actions/{row['id']}/reject",

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
@@ -10,7 +11,7 @@ import {
   Unlock,
   X,
 } from 'lucide-react'
-import { ActionLogItem } from '../types'
+import { ActionLogItem, GuardrailAlert } from '../types'
 
 interface ApprovalDeskProps {
   actions: ActionLogItem[]
@@ -190,6 +191,10 @@ export function ApprovalDesk({
               const isJustApproved = Boolean(justApprovedIds[item.id])
               const showTech = Boolean(openTechPayloads[item.id])
               const copy = describeHumanCard(item)
+              const guardrailAlerts = Array.isArray(item.payload?.guardrail_alerts)
+                ? (item.payload.guardrail_alerts as GuardrailAlert[])
+                : []
+              const hasAlerts = guardrailAlerts.length > 0
 
               return (
                 <motion.div
@@ -199,7 +204,11 @@ export function ApprovalDesk({
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, x: 24, scale: 0.98 }}
                   transition={{ duration: 0.22 }}
-                  className="rounded-xl border border-[#E6E4DD] bg-[#FAF9F6]/65 p-4 space-y-3"
+                  className={`rounded-xl border p-4 space-y-3 ${
+                    hasAlerts
+                      ? 'border-[#FECACA] bg-[#FEF2F2]/45'
+                      : 'border-[#E6E4DD] bg-[#FAF9F6]/65'
+                  }`}
                 >
                   {/* Title & Risk Pill */}
                   <div className="flex flex-wrap items-start justify-between gap-2">
@@ -214,14 +223,39 @@ export function ApprovalDesk({
 
                     <span
                       className={`text-[11px] font-medium px-2.5 py-0.5 rounded-full border shrink-0 ${
-                        isPending
-                          ? 'bg-[#FEF3C7] text-[#B45309] border-[#FDE68A]'
-                          : 'bg-[#FFFFFF] text-[#6B6B66] border-[#E6E4DD]'
+                        hasAlerts
+                          ? 'bg-[#FEE2E2] text-[#991B1B] border-[#FECACA]'
+                          : isPending
+                            ? 'bg-[#FEF3C7] text-[#B45309] border-[#FDE68A]'
+                            : 'bg-[#FFFFFF] text-[#6B6B66] border-[#E6E4DD]'
                       }`}
                     >
-                      {isPending ? 'Needs Approval' : 'Draft Saved'}
+                      {hasAlerts
+                        ? 'Held by Guardrail'
+                        : isPending
+                          ? 'Needs Approval'
+                          : 'Draft Saved'}
                     </span>
                   </div>
+
+                  {/* Policy Limit / Anomaly Guardrail Alerts */}
+                  {hasAlerts && (
+                    <div className="rounded-lg border border-[#FECACA] bg-[#FFFFFF] p-3 space-y-2">
+                      {guardrailAlerts.map((alert) => (
+                        <div key={alert.code} className="flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-[#991B1B] shrink-0 mt-0.5" />
+                          <div className="space-y-0.5">
+                            <span className="inline-block text-[11px] font-semibold px-2 py-0.5 rounded bg-[#FEE2E2] text-[#991B1B] border border-[#FECACA]">
+                              {alert.badge}
+                            </span>
+                            <p className="text-[12px] text-[#18181B] leading-snug">
+                              {alert.reason}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   {/* Friendly Privacy Shield Badge */}
                   {copy.privacyNote && (

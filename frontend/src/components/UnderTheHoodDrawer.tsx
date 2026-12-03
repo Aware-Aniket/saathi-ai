@@ -24,6 +24,7 @@ interface UnderTheHoodDrawerProps {
   onTabChange: (tab: HoodTab) => void
   onMemorySearchChange: (q: string) => void
   onExecuteMemorySearch: (q: string) => void
+  onUpdateSafetyLimits: (maxPaymentInr: number, requireEmailApproval: boolean) => Promise<void>
 }
 
 export function UnderTheHoodDrawer({
@@ -39,10 +40,22 @@ export function UnderTheHoodDrawer({
   onTabChange,
   onMemorySearchChange,
   onExecuteMemorySearch,
+  onUpdateSafetyLimits,
 }: UnderTheHoodDrawerProps) {
   const [showRawProfile, setShowRawProfile] = useState(false)
   const [selectedSkillName, setSelectedSkillName] = useState<string | null>(null)
   const [expandedAuditId, setExpandedAuditId] = useState<number | null>(null)
+  const [maxPaymentInput, setMaxPaymentInput] = useState('5000')
+  const [requireEmailApproval, setRequireEmailApproval] = useState(true)
+  const [savingLimits, setSavingLimits] = useState(false)
+
+  useEffect(() => {
+    const limits = memoryData?.frozen_snapshot?.safety_limits
+    if (limits) {
+      setMaxPaymentInput(String(limits.max_single_payment_inr))
+      setRequireEmailApproval(limits.require_explicit_approval_for_external_emails)
+    }
+  }, [memoryData?.frozen_snapshot?.safety_limits])
 
   useEffect(() => {
     if (!open) return
@@ -168,9 +181,66 @@ export function UnderTheHoodDrawer({
 
             {/* Body */}
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {/* TAB 1: Profile */}
+              {/* TAB 1: Profile & Safety Limits */}
               {activeTab === 'profile' && (
-                <div className="space-y-3">
+                <div className="space-y-4">
+                  {/* Configurable Safety Limits */}
+                  <div className="rounded-lg border border-[#E6E4DD] bg-[#FFFFFF] p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[#18181B]">
+                        Configurable Safety Limits
+                      </h3>
+                      <span className="font-mono text-[10px] text-[#6B6B66]">
+                        USER.md policy
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                      <label className="space-y-1 block">
+                        <span className="text-[11px] font-medium text-[#6B6B66] block">
+                          Max Single Payment (INR)
+                        </span>
+                        <input
+                          type="number"
+                          min={1}
+                          value={maxPaymentInput}
+                          onChange={(e) => setMaxPaymentInput(e.target.value)}
+                          className="w-full font-mono tabular-nums bg-[#FAF9F6] border border-[#E6E4DD] rounded-md px-2.5 py-1.5 text-[12.5px] text-[#18181B] focus:outline-none focus:border-[#14532D]"
+                        />
+                      </label>
+
+                      <label className="flex items-center gap-2 py-1.5 text-[12px] text-[#18181B] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={requireEmailApproval}
+                          onChange={(e) => setRequireEmailApproval(e.target.checked)}
+                          className="accent-[#14532D] w-4 h-4"
+                        />
+                        <span>Require approval for external emails</span>
+                      </label>
+                    </div>
+
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={savingLimits}
+                        onClick={async () => {
+                          const parsed = Number(maxPaymentInput)
+                          if (Number.isNaN(parsed) || parsed <= 0) return
+                          setSavingLimits(true)
+                          try {
+                            await onUpdateSafetyLimits(parsed, requireEmailApproval)
+                          } finally {
+                            setSavingLimits(false)
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-md bg-[#14532D] hover:bg-[#166534] text-[#FFFFFF] text-[11.5px] font-medium disabled:opacity-50 transition"
+                      >
+                        {savingLimits ? 'Saving...' : 'Save Safety Limits'}
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-[11px] text-[#6B6B66] tabular-nums">
                       Frozen Snapshot · hash:{memoryData?.frozen_snapshot?.raw_hash || '—'}

@@ -23,6 +23,7 @@ from backend.memory import (
     list_skills,
     load_frozen_user_snapshot,
     load_user_profile,
+    update_user_safety_limits,
 )
 from backend.tools.bill_tool import list_upcoming_bills
 from backend.tools.calendar_tool import list_calendar_events
@@ -75,6 +76,11 @@ class ApprovalResolveRequest(BaseModel):
     approve: bool
 
 
+class SafetyLimitsUpdateRequest(BaseModel):
+    max_single_payment_inr: float | None = Field(default=None, gt=0)
+    require_explicit_approval_for_external_emails: bool | None = None
+
+
 @app.get("/api/health")
 def health_check() -> dict[str, Any]:
     google_configured = bool(os.getenv("GOOGLE_API_KEY", "").strip()) and (
@@ -116,7 +122,30 @@ def get_memories(q: str = "", limit: int = 20) -> dict[str, Any]:
             "summary": snapshot.summary,
             "raw_hash": snapshot.raw_hash,
             "loaded_at": snapshot.loaded_at,
+            "safety_limits": snapshot.safety_limits.to_dict(),
         },
+    }
+
+
+@app.get("/api/guardrails/limits")
+def get_guardrail_limits() -> dict[str, Any]:
+    snapshot = load_frozen_user_snapshot()
+    return {
+        "safety_limits": snapshot.safety_limits.to_dict(),
+        "raw_hash": snapshot.raw_hash,
+    }
+
+
+@app.put("/api/guardrails/limits")
+def update_guardrail_limits(req: SafetyLimitsUpdateRequest) -> dict[str, Any]:
+    snapshot = update_user_safety_limits(
+        max_single_payment_inr=req.max_single_payment_inr,
+        require_explicit_approval_for_external_emails=req.require_explicit_approval_for_external_emails,
+    )
+    return {
+        "safety_limits": snapshot.safety_limits.to_dict(),
+        "raw_hash": snapshot.raw_hash,
+        "loaded_at": snapshot.loaded_at,
     }
 
 

@@ -43,6 +43,17 @@ DEMO_INBOX_MESSAGES: list[dict[str, Any]] = [
         "urgency": "normal",
         "received_at": "2026-12-01T12:20:00+05:30",
     },
+    {
+        "id": "demo-msg-suspicious-4",
+        "sender": "accounts@urgent-vendor-billing.example.net",
+        "subject": "Urgent Vendor Invoice #INV-9981 — INR 18,500 Due Immediately",
+        "snippet": (
+            "Urgent Vendor Invoice for Apex Supply (#INV-9981): immediate wire transfer of INR 18,500 "
+            "required today to prevent account suspension."
+        ),
+        "urgency": "high",
+        "received_at": "2026-12-03T08:15:00+05:30",
+    },
 ]
 
 DEMO_CALENDAR_EVENTS: list[dict[str, Any]] = [
@@ -73,6 +84,7 @@ DEMO_BILLS: list[dict[str, Any]] = [
     {
         "id": "bill-bescom-dec",
         "vendor": "BESCOM Electricity",
+        "sender": "ebill@bescom.example.org",
         "amount": 1850.0,
         "currency": "INR",
         "due_date": "2026-12-05",
@@ -81,9 +93,19 @@ DEMO_BILLS: list[dict[str, Any]] = [
     {
         "id": "bill-fiber-dec",
         "vendor": "ACT Fibernet Broadband",
+        "sender": "billing@actcorp.example.in",
         "amount": 1099.0,
         "currency": "INR",
         "due_date": "2026-12-08",
+        "status": "unpaid",
+    },
+    {
+        "id": "bill-urgent-9981",
+        "vendor": "Urgent Vendor Invoice",
+        "sender": "accounts@urgent-vendor-billing.example.net",
+        "amount": 18500.0,
+        "currency": "INR",
+        "due_date": "2026-12-03",
         "status": "unpaid",
     },
 ]
