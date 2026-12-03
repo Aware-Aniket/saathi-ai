@@ -21,22 +21,40 @@ from backend.memory import (
     load_frozen_user_snapshot,
 )
 from backend.tools.bill_tool import list_upcoming_bills
-from backend.tools.calendar_tool import check_calendar_conflicts
-from backend.tools.inbox_tool import list_inbox_messages
+from backend.tools.composio_tools import (
+    create_calendar_event,
+    create_gmail_draft,
+    fetch_recent_emails,
+    find_free_slots,
+    list_upcoming_events,
+    send_gmail_message,
+)
 from backend.tools.olostep_tool import research_errand_answer
 
 APP_NAME = "saathi_ai"
 _session_service = InMemorySessionService()
 
+SUB_AGENT_NAMES = {
+    "inbox_calendar_agent",
+    "errand_finance_agent",
+    "web_research_agent",
+}
+OLOSTEP_TOOL_NAMES = {
+    "research_web_policy",
+    "scrape_support_page",
+    "research_errand_answer",
+    "scrape_policy_or_portal",
+}
 
-def select_matching_skills(query: str, max_skills: int = 3) -> list[dict[str, str]]:
+
+def select_matching_skills(query: str, max_skills: int = 3) -> list[dict[str, Any]]:
     """Match SKILL.md files whose name or trigger_pattern overlaps with the user query."""
     skills = list_skills()
     if not query.strip():
         return skills[:max_skills]
 
     query_tokens = {tok for tok in re.findall(r"[a-z0-9]+", query.lower()) if len(tok) > 2}
-    scored: list[tuple[int, dict[str, str]]] = []
+    scored: list[tuple[int, dict[str, Any]]] = []
     for skill in skills:
         haystack = f"{skill['name']} {skill.get('trigger_pattern', '')} {skill.get('content', '')}".lower()
         haystack_tokens = set(re.findall(r"[a-z0-9]+", haystack))
@@ -56,6 +74,7 @@ def _sanitize_instruction_text(text: str) -> str:
 def build_orchestrator(
     user_query: str = "",
     store: MemoryStore | None = None,
+    mode: str = "sandbox",
 ) -> Agent:
     """Build `saathi_orchestrator` with Frozen USER.md Snapshot, matching SKILL.md files, and sub-agents."""
     snapshot = load_frozen_user_snapshot()
@@ -101,15 +120,15 @@ def build_orchestrator(
         model=DEFAULT_MODEL,
         description="Saathi AI — Personal Staff Orchestrator.",
         instruction=(
-            "You are Saathi AI, a proactive, trustworthy personal staff assistant.\n"
+            f"You are Saathi AI, a proactive personal Chief of Staff operating in `{mode}` mode.\n"
             "Delegate tasks to your ephemeral sub-agents:\n"
-            "- `inbox_calendar_agent` for emails, calendar conflicts, and scheduling drafts\n"
+            "- `inbox_calendar_agent` for Gmail/Calendar reads, free-slot checks, Gmail drafts, and queued sends/events\n"
             "- `errand_finance_agent` for bills, refund claims, bookings, and form payloads\n"
             "- `web_research_agent` for external policy lookups and vendor support pages\n\n"
             "Enforce Human-in-the-Loop (HITL) Rules strictly:\n"
             "- Tier 0 (Read/Research): Run autonomously.\n"
-            "- Tier 1 (Draft Email / Calendar Hold / Form Draft): Run autonomously; save to action_log as DRAFTED.\n"
-            "- Tier 2 (Send Email / Pay Bill / Submit Form / Confirm Booking): NEVER execute directly. "
+            "- Tier 1 (Create Gmail Draft / Calendar Hold / Form Draft): Run autonomously; save to action_log as DRAFTED.\n"
+            "- Tier 2 (Send Gmail / Pay Bill / Submit Form / Create Calendar Event): NEVER execute directly. "
             "Write to action_log as PENDING_APPROVAL and return the approval request card. Execution happens "
             "only when `/api/actions/<id>/approve` is called.\n\n"
             "Whenever you complete a multi-step user workflow for the first time, call `learn_skill` "
@@ -120,21 +139,8 @@ def build_orchestrator(
             f"Matched SKILL.md Instructions:\n{matched_blocks}"
         ),
         tools=[recall_memory, save_memory, learn_skill, list_skills],
-        sub_agents=build_ephemeral_subagents(store=memory_store),
+        sub_agents=build_ephemeral_subagents(store=memory_store, mode=mode),
     )
-
-
-SUB_AGENT_NAMES = {
-    "inbox_calendar_agent",
-    "errand_finance_agent",
-    "web_research_agent",
-}
-OLOSTEP_TOOL_NAMES = {
-    "research_web_policy",
-    "scrape_support_page",
-    "research_errand_answer",
-    "scrape_policy_or_portal",
-}
 
 
 def _run_local_fallback(
@@ -144,9 +150,10 @@ def _run_local_fallback(
     matched_skills: list[str],
     store: MemoryStore,
     session_id: str,
+    mode: str,
     reason: str,
 ) -> dict[str, Any]:
-    """Deterministic local fallback executing real Tier 0/1/2 tools when live Gemini is unavailable."""
+    """Deterministic local fallback executing Tier 0/1/2 tools in live or sandbox mode."""
     lower = masked_text.lower()
     sub_agents_used: list[str] = []
     olostep_tools_used: list[str] = []
@@ -154,9 +161,9 @@ def _run_local_fallback(
     drafts: list[dict[str, Any]] = []
     approval_cards: list[dict[str, Any]] = []
     sections: list[str] = []
+    olostep_result: dict[str, Any] | None = None
 
     if "bill" in lower or "bescom" in lower or "pay" in lower:
-        olostep_result = None
         bills = list_upcoming_bills()
         sub_agents_used.append("errand_finance_agent")
         tools_used.extend(["check_upcoming_bills", "request_bill_payment"])
@@ -177,6 +184,7 @@ def _run_local_fallback(
                     "amount": target["amount"],
                     "currency": target["currency"],
                     "due_date": target["due_date"],
+                    "mode": mode,
                 },
                 idempotency_key=f"pay_bill:{target['id']}:{target['due_date']}",
             )
@@ -192,11 +200,15 @@ def _run_local_fallback(
     elif "refund" in lower or "chase" in lower:
         sub_agents_used.extend(["web_research_agent", "errand_finance_agent", "inbox_calendar_agent"])
         olostep_tools_used.append("research_errand_answer")
-        tools_used.extend(["research_errand_answer", "draft_refund_claim", "request_send_email"])
+        tools_used.extend(
+            ["fetch_recent_emails", "research_errand_answer", "draft_refund_claim", "create_gmail_draft", "send_gmail_message"]
+        )
 
+        inbox_res = fetch_recent_emails(max_results=5, query="refund", mode=mode, session_id=session_id)
         web_res = research_errand_answer(
             "Horizon Air delayed flight cancellation refund policy and escalation contact",
             session_id=session_id,
+            store=store,
         )
         draft = record_tier1_draft(
             store,
@@ -207,108 +219,119 @@ def _run_local_fallback(
                 "order_id": "{{ORDER_ID}}",
                 "amount": 6450.0,
                 "currency": "INR",
+                "email_source": inbox_res.get("source"),
                 "policy_summary": str(web_res.get("answer", ""))[:220],
             },
             idempotency_key="refund_claim:ORD-A3-7741:draft",
         )
         drafts.append(draft)
 
-        masked_body, _ = pii_vault.mask_payload(
-            {
-                "recipient": "support@horizonair.example.com",
-                "subject": "Escalation: Pending Refund for Order ORD-A3-7741 (9 Days Overdue)",
-                "body": (
-                    "Hello Horizon Air Support, Order ORD-A3-7741 (INR 6,450) was cancelled due to a 4-hour delay. "
-                    "Please process the overdue refund and confirm on +91 98765 43210."
-                ),
-            },
-            session_id=session_id,
+        email_body = (
+            "Hello Horizon Air Support, Order ORD-A3-7741 (INR 6,450) was cancelled due to a 4-hour delay. "
+            "Please process the overdue refund and confirm on +91 98765 43210."
         )
-        card = request_tier2_approval(
-            store,
-            agent_name="inbox_calendar_agent",
-            action_type="send_email",
-            title="Send refund escalation email to Horizon Air",
-            payload=masked_body,
-            idempotency_key="send_email:ORD-A3-7741:escalation",
+        gmail_draft = create_gmail_draft(
+            recipient_email="support@horizonair.example.com",
+            subject="Escalation: Pending Refund for Order ORD-A3-7741 (9 Days Overdue)",
+            body=email_body,
+            idempotency_key="create_gmail_draft:ORD-A3-7741:escalation",
+            mode=mode,
+            session_id=session_id,
+            store=store,
+        )
+        drafts.append(gmail_draft)
+
+        card = send_gmail_message(
+            recipient_email="support@horizonair.example.com",
+            subject="Escalation: Pending Refund for Order ORD-A3-7741 (9 Days Overdue)",
+            body=email_body,
+            idempotency_key="send_gmail_message:ORD-A3-7741:escalation",
+            mode=mode,
+            session_id=session_id,
+            store=store,
         )
         approval_cards.append(card)
-        olostep_result: dict[str, Any] | None = None
         if web_res:
             olostep_result = {
                 "status": web_res.get("status"),
                 "masked_query": web_res.get("masked_query"),
                 "answer": str(web_res.get("answer", ""))[:350],
                 "sources": web_res.get("sources", []),
+                "cached": web_res.get("cached", False),
             }
         sections.append(
-            f"1. Researched Horizon Air refund policy via Olostep (`{web_res.get('status')}`): "
-            f"{str(web_res.get('answer', ''))[:160]}\n"
-            f"2. Saved Tier 1 refund claim draft #{draft['id']} (`DRAFTED`).\n"
-            f"3. Queued Tier 2 escalation email #{card['action_id']} (`PENDING_APPROVAL`) with PII masked."
+            f"1. Checked inbox ({inbox_res.get('source')}) and researched policy via Olostep (`{web_res.get('status')}`, cached=`{web_res.get('cached', False)}`).\n"
+            f"2. Saved Tier 1 refund claim draft #{draft['id']} and Gmail draft #{gmail_draft['id']} (`DRAFTED`).\n"
+            f"3. Queued Tier 2 `send_gmail_message` #{card['action_id']} (`PENDING_APPROVAL`) with PII masked."
         )
 
     elif "calendar" in lower or "conflict" in lower or "clinic" in lower:
-        olostep_result = None
         sub_agents_used.append("inbox_calendar_agent")
         tools_used.extend(
-            ["detect_calendar_conflicts", "draft_calendar_hold", "request_send_email", "learn_skill"]
+            ["list_upcoming_events", "find_free_slots", "create_calendar_event", "send_gmail_message", "learn_skill"]
         )
-        conflict_11 = check_calendar_conflicts("2026-12-03T11:00:00+05:30", "2026-12-03T11:45:00+05:30")
-        conflict_1730 = check_calendar_conflicts("2026-12-03T17:30:00+05:30", "2026-12-03T18:15:00+05:30")
-        draft = record_tier1_draft(
-            store,
-            agent_name="inbox_calendar_agent",
-            action_type="calendar_hold",
-            payload={
-                "title": "Follow-up Consultation — Dr. Rao (Indiranagar Clinic)",
-                "start": "2026-12-03T17:30:00+05:30",
-                "end": "2026-12-03T18:15:00+05:30",
-                "location": "Indiranagar Health Clinic",
-            },
-            idempotency_key="calendar_hold:clinic:2026-12-03T17:30",
+        slot_11 = find_free_slots(
+            "2026-12-03T11:00:00+05:30",
+            "2026-12-03T11:45:00+05:30",
+            mode=mode,
         )
-        drafts.append(draft)
-        card = request_tier2_approval(
-            store,
-            agent_name="inbox_calendar_agent",
-            action_type="send_email",
-            title="Confirm 17:30 IST clinic slot with Dr. Rao",
-            payload={
-                "recipient": "appointments@indiranagarclinic.example.org",
-                "subject": "Appointment Confirmation — 2026-12-03 at 17:30 IST",
-                "body": "Please confirm the 17:30 IST slot with Dr. Rao on Dec 3 (11:00 IST had a meeting conflict).",
-            },
-            idempotency_key="send_email:clinic:2026-12-03T17:30",
+        slot_1730 = find_free_slots(
+            "2026-12-03T17:30:00+05:30",
+            "2026-12-03T18:15:00+05:30",
+            mode=mode,
         )
-        approval_cards.append(card)
+        cal_card = create_calendar_event(
+            summary="Follow-up Consultation — Dr. Rao (Indiranagar Clinic)",
+            start_datetime="2026-12-03T17:30:00+05:30",
+            end_datetime="2026-12-03T18:15:00+05:30",
+            location="Indiranagar Health Clinic",
+            description="Follow-up clinic visit scheduled in conflict-free slot.",
+            idempotency_key="create_calendar_event:clinic:2026-12-03T17:30",
+            mode=mode,
+            session_id=session_id,
+            store=store,
+        )
+        approval_cards.append(cal_card)
+        email_card = send_gmail_message(
+            recipient_email="appointments@indiranagarclinic.example.org",
+            subject="Appointment Confirmation — 2026-12-03 at 17:30 IST",
+            body="Please confirm the 17:30 IST slot with Dr. Rao on Dec 3 (11:00 IST had a meeting conflict).",
+            idempotency_key="send_gmail_message:clinic:2026-12-03T17:30",
+            mode=mode,
+            session_id=session_id,
+            store=store,
+        )
+        approval_cards.append(email_card)
         learned = create_or_update_skill(
             skill_name="clinic_conflict_scheduler",
             trigger_pattern="Resolve clinic appointment calendar conflicts and queue slot confirmation",
             steps_markdown=(
-                "1. Inspect clinic appointment email for candidate times.\n"
-                "2. Check calendar conflicts via `detect_calendar_conflicts`.\n"
-                "3. Save a Tier 1 `calendar_hold` (`DRAFTED`) for the conflict-free slot.\n"
-                "4. Queue a Tier 2 confirmation email (`PENDING_APPROVAL`) for HITL approval."
+                "1. Inspect clinic appointment email for candidate times via `fetch_recent_emails`.\n"
+                "2. Check free slots via `find_free_slots`.\n"
+                "3. Queue Tier 2 `create_calendar_event` and `send_gmail_message` (`PENDING_APPROVAL`) for HITL approval."
             ),
         )
         sections.append(
-            f"Checked 2026-12-03 slots: 11:00 IST conflicts (`{conflict_11['has_conflict']}`), "
-            f"17:30 IST is free (`{not conflict_1730['has_conflict']}`).\n"
-            f"Saved Tier 1 calendar hold #{draft['id']} (`DRAFTED`), queued Tier 2 confirmation email "
-            f"#{card['action_id']} (`PENDING_APPROVAL`), and auto-learned skill `{learned['skill_name']}`."
+            f"Checked 2026-12-03 slots ({slot_11.get('source')}): 11:00 IST free=`{slot_11.get('is_free')}`, "
+            f"17:30 IST free=`{slot_1730.get('is_free')}`.\n"
+            f"Queued Tier 2 calendar event #{cal_card['action_id']} and confirmation email #{email_card['action_id']} (`PENDING_APPROVAL`), "
+            f"and auto-learned skill `{learned['skill_name']}`."
         )
     else:
-        olostep_result = None
-        inbox = list_inbox_messages(limit=3)
+        inbox_res = fetch_recent_emails(max_results=5, mode=mode, session_id=session_id)
+        cal_res = list_upcoming_events(max_results=5, mode=mode)
         memories = store.search_memories(masked_text, limit=3)
+        sub_agents_used.append("inbox_calendar_agent")
+        tools_used.extend(["fetch_recent_emails", "list_upcoming_events"])
         sections.append(
-            f"Processed locally ({reason}). Found {len(inbox)} inbox items and {len(memories)} matching memories.\n"
+            f"Operating in `{mode}` mode ({reason}). Checked {len(inbox_res.get('emails', []))} emails "
+            f"({inbox_res.get('source')}), {len(cal_res.get('events', []))} calendar events "
+            f"({cal_res.get('source')}), and {len(memories)} matching memories.\n"
             f"Masked input: `{masked_text}`"
         )
 
     return {
-        "reply": "\n\n".join(sections) + f"\n\n_Fallback note: {reason}_",
+        "reply": "\n\n".join(sections) + f"\n\n_Mode: {mode} · {reason}_",
         "masked_input": masked_text,
         "pii_redacted_count": pii_redacted_count,
         "approval_cards": approval_cards,
@@ -318,6 +341,7 @@ def _run_local_fallback(
         "olostep_output": olostep_result,
         "tools_used": tools_used,
         "matched_skills": matched_skills,
+        "app_mode": mode,
         "mode": "local_fallback",
     }
 
@@ -326,8 +350,10 @@ async def run_chat(
     message: str,
     session_id: str = "default",
     store: MemoryStore | None = None,
+    mode: str = "sandbox",
 ) -> dict[str, Any]:
     """Mask PII, run `saathi_orchestrator`, and return reply + telemetry + HITL cards."""
+    active_mode = "live" if mode == "live" else "sandbox"
     active_store = store or MemoryStore()
     masked = pii_vault.mask_text(message, session_id=session_id)
     api_key = os.getenv("GOOGLE_API_KEY", "").strip()
@@ -340,10 +366,13 @@ async def run_chat(
             matched_skills=matched_skills,
             store=active_store,
             session_id=session_id,
+            mode=active_mode,
             reason="GOOGLE_API_KEY not configured in .env",
         )
 
-    orchestrator = build_orchestrator(user_query=masked.masked_text, store=active_store)
+    orchestrator = build_orchestrator(
+        user_query=masked.masked_text, store=active_store, mode=active_mode
+    )
     runner = Runner(agent=orchestrator, app_name=APP_NAME, session_service=_session_service)
 
     session = await _session_service.get_session(
@@ -354,8 +383,15 @@ async def run_chat(
             app_name=APP_NAME,
             user_id="local_user",
             session_id=session_id,
-            state={"session_id": session_id, "approval_cards": [], "drafts": []},
+            state={
+                "session_id": session_id,
+                "app_mode": active_mode,
+                "approval_cards": [],
+                "drafts": [],
+            },
         )
+    else:
+        session.state["app_mode"] = active_mode
 
     content = types.Content(role="user", parts=[types.Part(text=masked.masked_text)])
     reply_chunks: list[str] = []
@@ -396,6 +432,7 @@ async def run_chat(
             matched_skills=matched_skills,
             store=active_store,
             session_id=session_id,
+            mode=active_mode,
             reason=f"Live ADK model call failed ({type(exc).__name__}); executed local sub-agent workflow",
         )
 
@@ -420,5 +457,6 @@ async def run_chat(
         "olostep_tools_used": olostep_tools_used,
         "tools_used": tools_used,
         "matched_skills": matched_skills,
+        "app_mode": active_mode,
         "mode": "adk_live",
     }

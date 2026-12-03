@@ -2,6 +2,8 @@ google-adk
 fastapi
 uvicorn[standard]
 olostep
+composio
+composio-google-adk
 python-dotenv
 pydantic
 pytest

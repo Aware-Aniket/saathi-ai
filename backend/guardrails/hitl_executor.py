@@ -76,23 +76,21 @@ def request_tier2_approval(
 def _dispatch_approved_execution(
     action_type: str, payload: dict[str, Any], *, session_id: str = "default"
 ) -> dict[str, Any]:
-    """Execute a Tier 2 action locally after explicit human approval."""
-    if action_type in {"send_email", "draft_email"}:
-        return execute_send_email(payload, session_id=session_id)
+    """Execute a Tier 2 action locally (or via Composio in live mode) after explicit human approval."""
+    if action_type in {"send_gmail_message", "send_email", "draft_email", "create_gmail_draft"}:
+        from backend.tools.composio_tools import execute_composio_send_email
+
+        return execute_composio_send_email(payload, session_id=session_id)
     if action_type == "pay_bill":
         return execute_pay_bill(payload, session_id=session_id)
     if action_type in {"submit_form", "form_draft", "refund_claim_draft"}:
         return execute_submit_form(payload, session_id=session_id)
     if action_type == "confirm_booking":
         return execute_confirm_booking(payload, session_id=session_id)
-    if action_type in {"confirm_calendar", "calendar_hold"}:
-        return schedule_calendar_event(
-            title=payload.get("title", "Calendar Event"),
-            start=payload.get("start", ""),
-            end=payload.get("end", ""),
-            location=payload.get("location", "TBD"),
-            session_id=session_id,
-        )
+    if action_type in {"create_calendar_event", "confirm_calendar", "calendar_hold"}:
+        from backend.tools.composio_tools import execute_composio_create_calendar_event
+
+        return execute_composio_create_calendar_event(payload, session_id=session_id)
     return {
         "status": "executed",
         "action_type": action_type,

@@ -4,6 +4,7 @@ import { WorkspaceData } from '../types'
 interface ContextDrawerProps {
   open: boolean
   workspace: WorkspaceData | null
+  appMode?: 'live' | 'sandbox'
   demoSeeded: boolean
   errandTriggered: boolean
   actionApproved: boolean
@@ -13,6 +14,7 @@ interface ContextDrawerProps {
 export function ContextDrawer({
   open,
   workspace,
+  appMode = 'sandbox',
   demoSeeded,
   errandTriggered,
   actionApproved,
@@ -22,8 +24,13 @@ export function ContextDrawer({
 
   return (
     <aside className="w-full lg:w-72 xl:w-80 shrink-0 bg-[#FFFFFF] border border-[#E6E4DD] rounded-lg flex flex-col lg:h-[calc(100vh-112px)] shadow-[0_1px_2px_rgba(24,24,27,0.04)]">
-      <div className="px-4 py-3 border-b border-[#E6E4DD] flex items-center justify-between">
-        <span className="text-[13px] font-semibold text-[#18181B]">Life Context Drawer</span>
+      <div className="px-4 py-3 border-b border-[#E6E4DD] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-[13px] font-semibold text-[#18181B]">Life Context</span>
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#FAF9F6] border border-[#E6E4DD] text-[#6B6B66]">
+            {appMode === 'live' ? 'LIVE' : 'SANDBOX'}
+          </span>
+        </div>
         <button
           type="button"
           onClick={onClose}

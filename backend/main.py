@@ -26,6 +26,12 @@ from backend.memory import (
 )
 from backend.tools.bill_tool import list_upcoming_bills
 from backend.tools.calendar_tool import list_calendar_events
+from backend.tools.composio_tools import (
+    fetch_recent_emails,
+    get_integrations_status,
+    initiate_app_connection,
+    list_upcoming_events,
+)
 from backend.tools.demo_seed import load_realistic_a3_demo_scenario
 from backend.tools.inbox_tool import list_inbox_messages
 
@@ -52,6 +58,12 @@ approval_queue = ApprovalQueue()
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1)
     session_id: str = Field(default="default")
+    mode: str = Field(default="sandbox")
+
+
+class ConnectIntegrationRequest(BaseModel):
+    callback_url: str | None = None
+    user_id: str | None = None
 
 
 class MemoryCreateRequest(BaseModel):
@@ -71,17 +83,26 @@ def health_check() -> dict[str, Any]:
     olostep_configured = bool(os.getenv("OLOSTEP_API_KEY", "").strip()) and (
         os.getenv("OLOSTEP_API_KEY", "").strip() != "your_olostep_api_key_here"
     )
+    composio_configured = bool(os.getenv("COMPOSIO_API_KEY", "").strip()) and (
+        os.getenv("COMPOSIO_API_KEY", "").strip() != "your_composio_api_key_here"
+    )
     return {
         "status": "ok",
         "service": "saathi-ai",
         "google_adk_configured": google_configured,
         "olostep_configured": olostep_configured,
+        "composio_configured": composio_configured,
     }
 
 
 @app.post("/api/chat")
 async def chat_endpoint(req: ChatRequest) -> dict[str, Any]:
-    return await run_chat(message=req.message, session_id=req.session_id, store=memory_store)
+    return await run_chat(
+        message=req.message,
+        session_id=req.session_id,
+        store=memory_store,
+        mode=req.mode,
+    )
 
 
 @app.get("/api/memory")
@@ -169,11 +190,47 @@ def resolve_approval(item_id: str, req: ApprovalResolveRequest) -> dict[str, Any
     return item
 
 
+@app.get("/api/integrations/status")
+def integrations_status(user_id: str | None = None) -> dict[str, Any]:
+    """Return live Composio connection status for Gmail and Google Calendar."""
+    return get_integrations_status(user_id=user_id)
+
+
+@app.post("/api/integrations/connect/{app_name}")
+def integrations_connect(
+    app_name: str,
+    req: ConnectIntegrationRequest | None = None,
+) -> dict[str, Any]:
+    """Generate a Composio OAuth URL for connecting Gmail or Google Calendar."""
+    try:
+        return initiate_app_connection(
+            app_name=app_name,
+            user_id=req.user_id if req else None,
+            callback_url=req.callback_url if req else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.get("/api/workspace")
-def get_workspace_overview() -> dict[str, Any]:
+def get_workspace_overview(mode: str = "sandbox", user_id: str | None = None) -> dict[str, Any]:
+    if mode == "live":
+        gmail_res = fetch_recent_emails(max_results=10, mode="live", user_id=user_id)
+        cal_res = list_upcoming_events(max_results=10, mode="live", user_id=user_id)
+        inbox = gmail_res.get("emails", [])
+        calendar = cal_res.get("events", [])
+    else:
+        inbox = list_inbox_messages()
+        calendar = list_calendar_events()
+
     return {
-        "inbox": list_inbox_messages(),
-        "calendar": list_calendar_events(),
+        "mode": mode,
+        "inbox": inbox,
+        "calendar": calendar,
         "bills": list_upcoming_bills(),
         "pending_approvals": len(memory_store.list_action_log(status="PENDING_APPROVAL")),
     }

@@ -5,9 +5,11 @@ import { ChiefOfStaffConsole } from './components/ChiefOfStaffConsole'
 import { ContextDrawer } from './components/ContextDrawer'
 import {
   ActionLogItem,
+  AppMode,
   ChatMessage,
   HealthStatus,
   InspectorTab,
+  IntegrationsStatusResponse,
   MemoryResponse,
   SkillItem,
   WorkspaceData,
@@ -25,6 +27,9 @@ function nowTimeLabel(): string {
 
 export default function App() {
   const [health, setHealth] = useState<HealthStatus | null>(null)
+  const [integrations, setIntegrations] = useState<IntegrationsStatusResponse | null>(null)
+  const [appMode, setAppMode] = useState<AppMode>('sandbox')
+  const [connectingApp, setConnectingApp] = useState<string | null>(null)
   const [workspace, setWorkspace] = useState<WorkspaceData | null>(null)
   const [actions, setActions] = useState<ActionLogItem[]>([])
   const [skills, setSkills] = useState<SkillItem[]>([])
@@ -39,7 +44,7 @@ export default function App() {
       id: 'init-1',
       role: 'assistant',
       timestamp: nowTimeLabel(),
-      text: 'Chief of Staff desk initialized with frozen USER.md context. Use "Load Sample Life" to populate realistic inbox, bill, and clinic records, or select an errand below.',
+      text: 'Chief of Staff desk initialized with frozen USER.md context. Connect Gmail & Calendar for Live Apps mode, or use Sample Sandbox ("Load Sample Life") to test end-to-end.',
     },
   ])
   const [input, setInput] = useState('')
@@ -52,16 +57,18 @@ export default function App() {
 
   const inputRef = useRef<HTMLInputElement | null>(null)
 
-  const refreshAll = async (q = memorySearch) => {
+  const refreshAll = async (q = memorySearch, targetMode: AppMode = appMode) => {
     try {
-      const [hRes, wRes, aRes, sRes, mRes] = await Promise.all([
+      const [hRes, iRes, wRes, aRes, sRes, mRes] = await Promise.all([
         fetch('/api/health'),
-        fetch('/api/workspace'),
+        fetch('/api/integrations/status'),
+        fetch(`/api/workspace?mode=${targetMode}`),
         fetch(`/api/actions?include_preview=true&session_id=${SESSION_ID}&limit=50`),
         fetch('/api/skills'),
         fetch(`/api/memory?q=${encodeURIComponent(q)}&limit=15`),
       ])
       if (hRes.ok) setHealth(await hRes.json())
+      if (iRes.ok) setIntegrations(await iRes.json())
       if (wRes.ok) setWorkspace(await wRes.json())
       if (aRes.ok) {
         const data = await aRes.json()
@@ -81,7 +88,58 @@ export default function App() {
 
   useEffect(() => {
     refreshAll()
+    const onFocus = () => {
+      refreshAll()
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
   }, [])
+
+  const handleModeSwitch = async (nextMode: AppMode) => {
+    setAppMode(nextMode)
+    await refreshAll(memorySearch, nextMode)
+  }
+
+  const handleConnectApp = async (appName: 'gmail' | 'googlecalendar') => {
+    if (connectingApp) return
+    setConnectingApp(appName)
+    try {
+      const res = await fetch(`/api/integrations/connect/${appName}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ callback_url: window.location.origin }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`)
+      }
+      if (data.redirect_url) {
+        window.open(data.redirect_url, '_blank', 'noopener,noreferrer')
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `oauth-${Date.now()}`,
+            role: 'assistant',
+            timestamp: nowTimeLabel(),
+            text: `Composio OAuth link generated for ${appName}. Complete authorization in the opened tab (${data.redirect_url}), then switch to Live Apps mode.`,
+          },
+        ])
+      }
+      await refreshAll()
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `oauth-err-${Date.now()}`,
+          role: 'assistant',
+          timestamp: nowTimeLabel(),
+          text: `Could not start ${appName} connection (${err instanceof Error ? err.message : 'unknown error'}).`,
+        },
+      ])
+    } finally {
+      setConnectingApp(null)
+    }
+  }
 
   const submitPrompt = async (promptText: string) => {
     const trimmed = promptText.trim()
@@ -103,7 +161,7 @@ export default function App() {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: trimmed, session_id: SESSION_ID }),
+        body: JSON.stringify({ message: trimmed, session_id: SESSION_ID, mode: appMode }),
       })
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`)
@@ -150,6 +208,7 @@ export default function App() {
       const res = await fetch('/api/demo/seed', { method: 'POST' })
       if (res.ok) {
         const data = await res.json()
+        setAppMode('sandbox')
         setDemoSeeded(true)
         setMessages((prev) => [
           ...prev,
@@ -160,7 +219,7 @@ export default function App() {
             text: `Loaded "${data.scenario}": ${data.inbox_count} inbox emails (Horizon Air refund ORD-A3-7741, BESCOM utility bill, Dr. Rao clinic appointment request), ${data.calendar_count} calendar events, and ${data.bills_count} upcoming bills.`,
           },
         ])
-        await refreshAll()
+        await refreshAll(memorySearch, 'sandbox')
       }
     } finally {
       setSeeding(false)
@@ -217,16 +276,18 @@ export default function App() {
   }
 
   const isSystemReady = health?.status === 'ok' && Boolean(memoryData?.frozen_snapshot?.raw_hash)
+  const gmailConnected = Boolean(integrations?.apps?.gmail?.connected)
+  const calendarConnected = Boolean(integrations?.apps?.googlecalendar?.connected)
 
   return (
     <div className="min-h-screen bg-[#FAF9F6] text-[#18181B] flex flex-col">
       {/* Minimal 48px Top Utility Bar */}
-      <header className="h-12 border-b border-[#E6E4DD] bg-[#FFFFFF] px-6 flex items-center justify-between gap-4 shrink-0">
+      <header className="min-h-12 border-b border-[#E6E4DD] bg-[#FFFFFF] px-6 py-1.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <span className="text-[14px] font-semibold tracking-[0.08em] text-[#18181B]">
             SAATHI
           </span>
-          <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-[#FAF9F6] border border-[#E6E4DD] text-[#6B6B66] truncate">
+          <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-[#FAF9F6] border border-[#E6E4DD] text-[#6B6B66] truncate">
             <span
               className={`w-1.5 h-1.5 rounded-full ${
                 isSystemReady ? 'bg-[#14532D]' : health?.status === 'ok' ? 'bg-[#B45309]' : 'bg-[#991B1B]'
@@ -238,7 +299,82 @@ export default function App() {
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* Mode Switcher: Live Apps | Sample Sandbox */}
+          <div
+            role="group"
+            aria-label="Execution Mode"
+            className="inline-flex items-center rounded-md border border-[#E6E4DD] bg-[#FAF9F6] p-0.5 text-[11px] font-medium"
+          >
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('live')}
+              className={`px-2.5 py-1 rounded transition ${
+                appMode === 'live'
+                  ? 'bg-[#14532D] text-[#FFFFFF]'
+                  : 'text-[#6B6B66] hover:text-[#18181B]'
+              }`}
+            >
+              Live Apps
+            </button>
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('sandbox')}
+              className={`px-2.5 py-1 rounded transition ${
+                appMode === 'sandbox'
+                  ? 'bg-[#FFFFFF] text-[#18181B] border border-[#E6E4DD]'
+                  : 'text-[#6B6B66] hover:text-[#18181B]'
+              }`}
+            >
+              Sample Sandbox
+            </button>
+          </div>
+
+          {/* Composio OAuth Connection Buttons */}
+          <button
+            type="button"
+            disabled={connectingApp === 'gmail'}
+            onClick={() => handleConnectApp('gmail')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14532D] ${
+              gmailConnected
+                ? 'border-[#BBF7D0] bg-[#ECFDF5] text-[#14532D]'
+                : 'border-[#E6E4DD] bg-[#FFFFFF] hover:bg-[#FAF9F6] text-[#18181B]'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                gmailConnected ? 'bg-[#14532D]' : 'bg-[#B45309]'
+              }`}
+            />
+            {connectingApp === 'gmail'
+              ? 'Connecting...'
+              : gmailConnected
+                ? 'Gmail Connected'
+                : 'Connect Gmail'}
+          </button>
+
+          <button
+            type="button"
+            disabled={connectingApp === 'googlecalendar'}
+            onClick={() => handleConnectApp('googlecalendar')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-[11px] font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14532D] ${
+              calendarConnected
+                ? 'border-[#BBF7D0] bg-[#ECFDF5] text-[#14532D]'
+                : 'border-[#E6E4DD] bg-[#FFFFFF] hover:bg-[#FAF9F6] text-[#18181B]'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                calendarConnected ? 'bg-[#14532D]' : 'bg-[#B45309]'
+              }`}
+            />
+            {connectingApp === 'googlecalendar'
+              ? 'Connecting...'
+              : calendarConnected
+                ? 'Calendar Connected'
+                : 'Connect Calendar'}
+          </button>
+
           <button
             type="button"
             disabled={seeding}
@@ -298,6 +434,7 @@ export default function App() {
         <ContextDrawer
           open={drawerOpen}
           workspace={workspace}
+          appMode={appMode}
           demoSeeded={demoSeeded}
           errandTriggered={errandTriggered}
           actionApproved={actionApproved}

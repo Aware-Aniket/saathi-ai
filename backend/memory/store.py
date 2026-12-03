@@ -124,6 +124,17 @@ class MemoryStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS web_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    url_or_query TEXT NOT NULL,
+                    response_markdown TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    ttl_seconds INTEGER NOT NULL DEFAULT 3600
+                )
+                """
+            )
 
     def add_memory(self, content: str, category: str = "general", source: str = "user") -> dict[str, Any]:
         created_at = datetime.now(timezone.utc).isoformat()
@@ -310,3 +321,65 @@ class MemoryStore:
             item["payload"] = json.loads(item["payload_json"])
             results.append(item)
         return results
+
+    def get_cached_web_response(self, cache_key: str) -> dict[str, Any] | None:
+        """Return a fresh SQLite web_cache entry if within ttl_seconds, else None."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM web_cache WHERE cache_key = ?",
+                (cache_key,),
+            ).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            created_at = datetime.fromisoformat(item["created_at"])
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=timezone.utc)
+            age_seconds = (datetime.now(timezone.utc) - created_at).total_seconds()
+            if age_seconds >= int(item["ttl_seconds"]):
+                conn.execute("DELETE FROM web_cache WHERE cache_key = ?", (cache_key,))
+                return None
+            item["age_seconds"] = age_seconds
+            return item
+
+    def set_cached_web_response(
+        self,
+        cache_key: str,
+        url_or_query: str,
+        response_markdown: str,
+        ttl_seconds: int = 3600,
+    ) -> dict[str, Any]:
+        """Persist an Olostep response in SQLite web_cache to conserve credits."""
+        created_at = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO web_cache (cache_key, url_or_query, response_markdown, created_at, ttl_seconds)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    url_or_query = excluded.url_or_query,
+                    response_markdown = excluded.response_markdown,
+                    created_at = excluded.created_at,
+                    ttl_seconds = excluded.ttl_seconds
+                """,
+                (cache_key, url_or_query, response_markdown, created_at, int(ttl_seconds)),
+            )
+        return {
+            "cache_key": cache_key,
+            "url_or_query": url_or_query,
+            "response_markdown": response_markdown,
+            "created_at": created_at,
+            "ttl_seconds": int(ttl_seconds),
+        }
+
+    def list_web_cache(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM web_cache ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def clear_web_cache(self) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM web_cache")

@@ -94,6 +94,26 @@ export interface HealthStatus {
   status: string
   google_adk_configured: boolean
   olostep_configured: boolean
+  composio_configured?: boolean
+}
+
+export type AppMode = 'live' | 'sandbox'
+
+export interface IntegrationAppStatus {
+  toolkit: string
+  connected: boolean
+  status: string
+  account_id: string | null
+}
+
+export interface IntegrationsStatusResponse {
+  composio_configured: boolean
+  user_id: string
+  apps: {
+    gmail: IntegrationAppStatus
+    googlecalendar: IntegrationAppStatus
+  }
+  error?: string
 }
 
 export type InspectorTab = 'snapshot' | 'skills' | 'audit'

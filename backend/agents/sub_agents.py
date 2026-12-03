@@ -1,4 +1,4 @@
-"""Ephemeral Google ADK sub-agents with tiered HITL enforcement and Context state."""
+"""Ephemeral Google ADK sub-agents with Composio real-app tools and Tier 0/1/2 HITL."""
 
 from __future__ import annotations
 
@@ -10,8 +10,15 @@ from backend.guardrails.hitl_executor import record_tier1_draft, request_tier2_a
 from backend.guardrails.pii_masker import pii_vault
 from backend.memory.store import MemoryStore
 from backend.tools.bill_tool import list_upcoming_bills
-from backend.tools.calendar_tool import check_calendar_conflicts, list_calendar_events
-from backend.tools.inbox_tool import list_inbox_messages
+from backend.tools.composio_tools import (
+    create_calendar_event,
+    create_gmail_draft,
+    fetch_recent_emails,
+    find_free_slots,
+    list_upcoming_events,
+    search_emails,
+    send_gmail_message,
+)
 from backend.tools.olostep_tool import research_errand_answer, scrape_policy_or_portal
 
 DEFAULT_MODEL = "gemini-2.5-flash"
@@ -23,6 +30,12 @@ def _session_id_from_ctx(tool_context: Context | None) -> str:
     return str(tool_context.state.get("session_id", "default"))
 
 
+def _mode_from_ctx(tool_context: Context | None, default_mode: str) -> str:
+    if tool_context is None:
+        return default_mode
+    return str(tool_context.state.get("app_mode", default_mode))
+
+
 def _append_state_list(tool_context: Context | None, key: str, item: dict[str, Any]) -> None:
     if tool_context is None:
         return
@@ -31,87 +44,130 @@ def _append_state_list(tool_context: Context | None, key: str, item: dict[str, A
     tool_context.state[key] = items
 
 
-def build_ephemeral_subagents(store: MemoryStore | None = None) -> list[Agent]:
-    """Create the three ephemeral sub-agents: inbox_calendar, errand_finance, web_research."""
+def build_ephemeral_subagents(
+    store: MemoryStore | None = None,
+    mode: str = "sandbox",
+) -> list[Agent]:
+    """Create ephemeral sub-agents: inbox_calendar, errand_finance, web_research."""
     active_store = store or MemoryStore()
 
     # ------------------------------------------------------------------
-    # 1. inbox_calendar_agent (Tier 0 Reads + Tier 1 Drafts + Tier 2 Send)
+    # 1. inbox_calendar_agent (Composio Gmail & Calendar + HITL Tiers)
     # ------------------------------------------------------------------
-    def read_inbox(limit: int = 10, tool_context: Context | None = None) -> list[dict[str, Any]]:
-        """Tier 0: Read recent inbox messages autonomously."""
-        return list_inbox_messages(limit=limit)
-
-    def read_calendar(limit: int = 10, tool_context: Context | None = None) -> list[dict[str, Any]]:
-        """Tier 0: Read upcoming calendar events autonomously."""
-        return list_calendar_events(limit=limit)
-
-    def detect_calendar_conflicts(
-        start: str, end: str, tool_context: Context | None = None
+    def fetch_recent_emails_tool(
+        max_results: int = 10,
+        query: str = "",
+        tool_context: Context | None = None,
     ) -> dict[str, Any]:
-        """Tier 0: Check for scheduling conflicts between start and end ISO timestamps."""
-        return check_calendar_conflicts(start=start, end=end)
+        """Tier 0: Read recent emails from Gmail (Live) or Sample Sandbox."""
+        return fetch_recent_emails(
+            max_results=max_results,
+            query=query,
+            mode=_mode_from_ctx(tool_context, mode),
+            session_id=_session_id_from_ctx(tool_context),
+        )
 
-    def draft_email_reply(
-        recipient: str,
+    def search_emails_tool(
+        query: str,
+        max_results: int = 10,
+        tool_context: Context | None = None,
+    ) -> dict[str, Any]:
+        """Tier 0: Search emails matching query in Gmail (Live) or Sample Sandbox."""
+        return search_emails(
+            query=query,
+            max_results=max_results,
+            mode=_mode_from_ctx(tool_context, mode),
+            session_id=_session_id_from_ctx(tool_context),
+        )
+
+    def list_upcoming_events_tool(
+        time_min: str = "",
+        time_max: str = "",
+        max_results: int = 10,
+        tool_context: Context | None = None,
+    ) -> dict[str, Any]:
+        """Tier 0: List upcoming calendar events from Google Calendar (Live) or Sandbox."""
+        return list_upcoming_events(
+            time_min=time_min or None,
+            time_max=time_max or None,
+            max_results=max_results,
+            mode=_mode_from_ctx(tool_context, mode),
+        )
+
+    def find_free_slots_tool(
+        time_min: str,
+        time_max: str,
+        timezone_str: str = "Asia/Kolkata",
+        tool_context: Context | None = None,
+    ) -> dict[str, Any]:
+        """Tier 0: Check free/busy slots in Google Calendar (Live) or Sandbox."""
+        return find_free_slots(
+            time_min=time_min,
+            time_max=time_max,
+            timezone_str=timezone_str,
+            mode=_mode_from_ctx(tool_context, mode),
+        )
+
+    def create_gmail_draft_tool(
+        recipient_email: str,
         subject: str,
         body: str,
         idempotency_key: str,
         tool_context: Context | None = None,
     ) -> dict[str, Any]:
-        """Tier 1: Draft an email reply autonomously and save to action_log as DRAFTED."""
-        session_id = _session_id_from_ctx(tool_context)
-        masked_payload, _ = pii_vault.mask_payload(
-            {"recipient": recipient, "subject": subject, "body": body}, session_id=session_id
-        )
-        draft = record_tier1_draft(
-            active_store,
-            agent_name="inbox_calendar_agent",
-            action_type="draft_email",
-            payload=masked_payload,
+        """Tier 1: Create a real Gmail draft autonomously and log DRAFTED in SQLite action_log."""
+        draft = create_gmail_draft(
+            recipient_email=recipient_email,
+            subject=subject,
+            body=body,
             idempotency_key=idempotency_key,
+            mode=_mode_from_ctx(tool_context, mode),
+            session_id=_session_id_from_ctx(tool_context),
+            store=active_store,
         )
         _append_state_list(tool_context, "drafts", draft)
         return draft
 
-    def draft_calendar_hold(
-        title: str,
-        start: str,
-        end: str,
-        location: str,
-        idempotency_key: str,
-        tool_context: Context | None = None,
-    ) -> dict[str, Any]:
-        """Tier 1: Create a tentative calendar hold autonomously and save as DRAFTED."""
-        draft = record_tier1_draft(
-            active_store,
-            agent_name="inbox_calendar_agent",
-            action_type="calendar_hold",
-            payload={"title": title, "start": start, "end": end, "location": location},
-            idempotency_key=idempotency_key,
-        )
-        _append_state_list(tool_context, "drafts", draft)
-        return draft
-
-    def request_send_email(
-        recipient: str,
+    def send_gmail_message_tool(
+        recipient_email: str,
         subject: str,
         body: str,
         idempotency_key: str,
         tool_context: Context | None = None,
     ) -> dict[str, Any]:
         """Tier 2: NEVER sends directly. Queues PENDING_APPROVAL and returns approval card."""
-        session_id = _session_id_from_ctx(tool_context)
-        masked_payload, _ = pii_vault.mask_payload(
-            {"recipient": recipient, "subject": subject, "body": body}, session_id=session_id
-        )
-        card = request_tier2_approval(
-            active_store,
-            agent_name="inbox_calendar_agent",
-            action_type="send_email",
-            title=f"Send email to {masked_payload['recipient']}: {masked_payload['subject']}",
-            payload=masked_payload,
+        card = send_gmail_message(
+            recipient_email=recipient_email,
+            subject=subject,
+            body=body,
             idempotency_key=idempotency_key,
+            mode=_mode_from_ctx(tool_context, mode),
+            session_id=_session_id_from_ctx(tool_context),
+            store=active_store,
+        )
+        _append_state_list(tool_context, "approval_cards", card)
+        return card
+
+    def create_calendar_event_tool(
+        summary: str,
+        start_datetime: str,
+        end_datetime: str,
+        location: str = "",
+        description: str = "",
+        idempotency_key: str = "",
+        tool_context: Context | None = None,
+    ) -> dict[str, Any]:
+        """Tier 2: NEVER creates event directly. Queues PENDING_APPROVAL and returns card."""
+        card = create_calendar_event(
+            summary=summary,
+            start_datetime=start_datetime,
+            end_datetime=end_datetime,
+            location=location,
+            description=description,
+            idempotency_key=idempotency_key or None,
+            mode=_mode_from_ctx(tool_context, mode),
+            session_id=_session_id_from_ctx(tool_context),
+            store=active_store,
         )
         _append_state_list(tool_context, "approval_cards", card)
         return card
@@ -119,20 +175,23 @@ def build_ephemeral_subagents(store: MemoryStore | None = None) -> list[Agent]:
     inbox_calendar_agent = Agent(
         name="inbox_calendar_agent",
         model=DEFAULT_MODEL,
-        description="Reads emails, checks calendar conflicts, and drafts replies or calendar invites.",
+        description="Reads Gmail/Calendar, checks free slots, creates Gmail drafts, and queues sends/events.",
         instruction=(
             "You are `inbox_calendar_agent`. Follow strict HITL tiers:\n"
-            "- Tier 0 (`read_inbox`, `read_calendar`, `detect_calendar_conflicts`): run autonomously.\n"
-            "- Tier 1 (`draft_email_reply`, `draft_calendar_hold`): draft autonomously (logged as DRAFTED).\n"
-            "- Tier 2 (`request_send_email`): NEVER send directly; queue PENDING_APPROVAL and return the approval card."
+            "- Tier 0 (`fetch_recent_emails_tool`, `search_emails_tool`, `list_upcoming_events_tool`, "
+            "`find_free_slots_tool`): run autonomously.\n"
+            "- Tier 1 (`create_gmail_draft_tool`): create draft autonomously (logged as DRAFTED).\n"
+            "- Tier 2 (`send_gmail_message_tool`, `create_calendar_event_tool`): NEVER execute directly; "
+            "queue PENDING_APPROVAL and return the approval card."
         ),
         tools=[
-            read_inbox,
-            read_calendar,
-            detect_calendar_conflicts,
-            draft_email_reply,
-            draft_calendar_hold,
-            request_send_email,
+            fetch_recent_emails_tool,
+            search_emails_tool,
+            list_upcoming_events_tool,
+            find_free_slots_tool,
+            create_gmail_draft_tool,
+            send_gmail_message_tool,
+            create_calendar_event_tool,
         ],
     )
 
@@ -277,12 +336,14 @@ def build_ephemeral_subagents(store: MemoryStore | None = None) -> list[Agent]:
     def research_web_policy(question: str, tool_context: Context | None = None) -> dict[str, Any]:
         """Tier 0: Answer external policy/refund/appointment questions via Olostep with PII masking."""
         session_id = _session_id_from_ctx(tool_context)
-        return research_errand_answer(task_query=question, session_id=session_id)
+        return research_errand_answer(
+            task_query=question, session_id=session_id, store=active_store
+        )
 
     def scrape_support_page(url: str, tool_context: Context | None = None) -> dict[str, Any]:
-        """Tier 0: Scrape a vendor support or policy URL via Olostep (3600s cache, PII-masked)."""
+        """Tier 0: Scrape a vendor support or policy URL via Olostep (SQLite web_cache, PII-masked)."""
         session_id = _session_id_from_ctx(tool_context)
-        return scrape_policy_or_portal(url=url, session_id=session_id)
+        return scrape_policy_or_portal(url=url, session_id=session_id, store=active_store)
 
     web_research_agent = Agent(
         name="web_research_agent",
@@ -291,7 +352,7 @@ def build_ephemeral_subagents(store: MemoryStore | None = None) -> list[Agent]:
         instruction=(
             "You are `web_research_agent` (Tier 0). Use `research_web_policy` (`research_errand_answer`) "
             "and `scrape_support_page` (`scrape_policy_or_portal`) to look up vendor policies, refund steps, "
-            "and appointment rules. All outbound queries are automatically PII-masked."
+            "and appointment rules. All outbound queries are automatically PII-masked and cached in SQLite."
         ),
         tools=[research_web_policy, scrape_support_page],
     )
